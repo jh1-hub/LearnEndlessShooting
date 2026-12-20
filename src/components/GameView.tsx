@@ -873,25 +873,30 @@ export const GameView: React.FC = () => {
                     </span>
                   )}
                 </div>
-                {/* Boss Health Bar (In-flow right below NEXT/feedback so it never overlaps text) */}
-                {telemetry.bossActive && (
-                  <div className="w-full max-w-sm mx-auto bg-slate-950/45 rounded-sm px-2.5 py-1 mt-0.5">
-                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-rose-300 mb-0.5">
-                      <span className="font-semibold truncate">{telemetry.bossName}</span>
-                      <span className="tabular-nums shrink-0">
-                        {Math.max(0, Math.ceil((telemetry.bossHp / Math.max(1, telemetry.bossMaxHp)) * 100))}%
-                      </span>
-                    </div>
-                    <div className="h-1 bg-white/15 rounded-xs overflow-hidden">
-                      <div
-                        className="h-full bg-rose-500 transition-[width] duration-100"
-                        style={{
-                          width: `${Math.max(0, Math.min(100, (telemetry.bossHp / Math.max(1, telemetry.bossMaxHp)) * 100))}%`,
-                        }}
-                      />
-                    </div>
+                {/* Boss Health Bar (Reserved in-flow slot below NEXT/feedback so boss spawn/defeat never jumps layout or overlaps text) */}
+                <div
+                  aria-hidden={!telemetry.bossActive}
+                  className={`w-full max-w-sm mx-auto bg-slate-950/45 rounded-sm px-2.5 py-1 mt-0.5 min-h-[28px] transition-opacity duration-300 ${
+                    telemetry.bossActive ? 'opacity-100' : 'opacity-0 invisible'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-rose-300 mb-0.5">
+                    <span className="font-semibold truncate">{telemetry.bossName || '\u00A0'}</span>
+                    <span className="tabular-nums shrink-0">
+                      {telemetry.bossActive
+                        ? `${Math.max(0, Math.ceil((telemetry.bossHp / Math.max(1, telemetry.bossMaxHp)) * 100))}%`
+                        : '0%'}
+                    </span>
                   </div>
-                )}
+                  <div className="h-1 bg-white/15 rounded-xs overflow-hidden">
+                    <div
+                      className="h-full bg-rose-500 transition-[width] duration-100"
+                      style={{
+                        width: `${Math.max(0, Math.min(100, (telemetry.bossHp / Math.max(1, telemetry.bossMaxHp)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
               </div>
             </section>
           </div>

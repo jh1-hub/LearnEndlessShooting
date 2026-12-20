@@ -80,6 +80,7 @@ interface PlayerBullet {
   burstRadius?: number;
   trail?: boolean;
   phase?: number;
+  crossTailSec?: number;
 }
 
 interface EnemyBullet {
@@ -1442,6 +1443,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     piercePendingWarnTimer: 0,
     autoTargetX: 220,
     autoTargetY: BATTLE_H / 2,
+    smoothPrimaryY: BATTLE_H / 2,
+    smoothedTopFraction: -1,
     units: [makeUnitRuntime(0, 220, BATTLE_H / 2)] as UnitRuntime[],
     playerBullets: [] as PlayerBullet[],
     enemyBullets: [] as EnemyBullet[],
@@ -1504,6 +1507,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     s.piercePendingWarnTimer = 0;
     s.autoTargetX = 220;
     s.autoTargetY = BATTLE_H / 2;
+    s.smoothPrimaryY = BATTLE_H / 2;
     s.units = [makeUnitRuntime(0, 220, BATTLE_H / 2)];
     s.playerBullets = [];
     s.enemyBullets = [];
@@ -2452,13 +2456,17 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                 color: col,
                 kind: 'cross',
                 age: 0,
-                maxAge: 2.3,
+                maxAge: 2.8,
                 pierce: 4,
                 hitIds: new Set(),
                 crossAmp: (loadout.crossAmp + pIdx * 16) * scale,
                 crossSign: sg,
                 beamWidth: loadout.crossWidth * scale,
                 phase: pIdx * 1.1,
+                crossTailSec:
+                  loadout.crossPairs >= 2 || loadout.crossWidth >= 6.5
+                    ? Math.min(0.46, Math.max(0.32, (1 / Math.max(1.2, loadout.crossRate)) * 1.25))
+                    : 0.25,
               });
             }
           }
@@ -2875,15 +2883,15 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
             return {hazard: spotHazard + pathHazard, pathHazard, stayHazard};
           };
 
-          // Pick primary offensive target (boss > high-threat/close enemies)
-          let primaryY = BATTLE_H / 2;
+          // Pick primary offensive target (boss > high-threat/close enemies) and smooth transitions
+          let rawPrimaryY = s.smoothPrimaryY;
           if (s.boss && s.boss.dyingTimer <= 0) {
             if (s.boss.chargeTimer > 0 || s.boss.beamTimer > 0) {
               // Hold a clean flank position during beam fire instead of darting back into it
               const flankSign = mainUnit.y >= s.boss.y ? 1 : -1;
-              primaryY = Math.max(96, Math.min(BATTLE_H - 96, s.boss.y + flankSign * 145));
+              rawPrimaryY = Math.max(96, Math.min(BATTLE_H - 96, s.boss.y + flankSign * 145));
             } else {
-              primaryY = s.boss.y;
+              rawPrimaryY = s.boss.y;
             }
           } else if (s.enemies.length > 0) {
             let bestPri = -Infinity;
@@ -2902,10 +2910,15 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               const pri = threatBonus + proximity + alignment;
               if (pri > bestPri) {
                 bestPri = pri;
-                primaryY = Math.max(90, Math.min(BATTLE_H - 90, en.y));
+                rawPrimaryY = Math.max(90, Math.min(BATTLE_H - 90, en.y));
               }
             }
+          } else {
+            // Gently glide near current lane instead of snapping back to center
+            rawPrimaryY = mainUnit.y * 0.65 + (BATTLE_H / 2) * 0.35;
           }
+          s.smoothPrimaryY += (rawPrimaryY - s.smoothPrimaryY) * Math.min(1, 3.8 * dt);
+          const primaryY = s.smoothPrimaryY;
 
           // Check whether current position is threatened anywhere over next 0.9s
           const curCheck = evalSpot(mainUnit.x, mainUnit.y);
@@ -2968,25 +2981,25 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           }
 
           // Smooth rate-limited target tracking so the ship NEVER teleports/warps across the screen
-          const blend = inDanger ? 8.5 : 4.2;
+          const blend = inDanger ? 7.5 : 3.8;
           const desiredStepX = (bestX - s.autoTargetX) * Math.min(1, blend * dt);
           const desiredStepY = (bestY - s.autoTargetY) * Math.min(1, blend * dt);
-          const maxStepX = 280 * dt;
-          const maxStepY = 440 * dt;
+          const maxStepX = 240 * dt;
+          const maxStepY = 380 * dt;
           s.autoTargetX += Math.max(-maxStepX, Math.min(maxStepX, desiredStepX));
           s.autoTargetY += Math.max(-maxStepY, Math.min(maxStepY, desiredStepY));
         }
 
         // Silky fighter inertia with bounded speed: agile dodges without any unnatural snapping
-        const springK = s.missSequenceActive ? 10 : inDanger ? 26 : 16;
-        const damping = s.missSequenceActive ? 5.2 : inDanger ? 7.8 : 6.2;
+        const springK = s.missSequenceActive ? 10 : inDanger ? 22 : 14;
+        const damping = s.missSequenceActive ? 5.2 : inDanger ? 7.4 : 6.0;
         const ax = (s.autoTargetX - mainUnit.x) * springK - mainUnit.vx * damping;
         const ay = (s.autoTargetY - mainUnit.y) * springK - mainUnit.vy * damping;
         mainUnit.vx += ax * dt;
         mainUnit.vy += ay * dt;
 
-        const maxVx = inDanger ? 280 : 190;
-        const maxVy = inDanger ? 430 : 300;
+        const maxVx = inDanger ? 250 : 175;
+        const maxVy = inDanger ? 385 : 275;
         mainUnit.vx = Math.max(-maxVx, Math.min(maxVx, mainUnit.vx));
         mainUnit.vy = Math.max(-maxVy, Math.min(maxVy, mainUnit.vy));
 
@@ -3190,7 +3203,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           b.y += b.vy * dt;
         }
 
-        let remove = b.age >= b.maxAge || b.x > BATTLE_W + 120 || b.x < -120 || b.y < -120 || b.y > BATTLE_H + 120;
+        const rightExit = b.kind === 'cross' ? BATTLE_W + 120 + Math.abs(b.vx) * (b.crossTailSec ?? 0.28) : BATTLE_W + 120;
+        let remove = b.age >= b.maxAge || b.x > rightExit || b.x < -120 || b.y < -120 || b.y > BATTLE_H + 120;
 
         // Intercept destructible enemy bullets! (Satisfying bullet-clearing!)
         if (!remove) {
@@ -3242,9 +3256,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           }
           if (!p.isDemo) synthAudio.playExplosion(big);
 
-          // Splitter crystals burst into 2 fast mini-drones (strictly respecting dynamic band cap)
+          // Splitter crystals burst into 2 fast mini-drones (paused while a boss is active)
           const splitCap = Math.min(MAX_ENEMIES, getEnemyBand(effectiveCorrect).max);
-          if (dead.splitCount > 0 && s.enemies.length < splitCap) {
+          if (!s.boss && dead.splitCount > 0 && s.enemies.length < splitCap) {
             const dpsNow = getEffectiveDps(p.patternId, effectiveCorrect);
             for (const sg of [-1, 1]) {
               if (s.enemies.length >= splitCap) break;
@@ -3270,9 +3284,18 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
             const halfLen = b.kind === 'laser' ? (b.beamLen ?? 40) * 0.5 : 0;
             const dx = Math.abs(b.x - en.x);
             const dy = Math.abs(b.y - en.y);
-            const hit = b.kind === 'laser'
-              ? dx < en.radius + halfLen && dy < en.radius + (b.beamWidth ?? 4) * 0.75 + 4
-              : Math.hypot(b.x - en.x, b.y - en.y) < b.radius + en.radius + 3;
+            let hit = false;
+            if (b.kind === 'laser') {
+              hit = dx < en.radius + halfLen && dy < en.radius + (b.beamWidth ?? 4) * 0.75 + 4;
+            } else if (b.kind === 'cross') {
+              const maxBack = Math.min(b.crossTailSec ?? 0.25, b.age);
+              const tBack = Math.max(0, Math.min(maxBack, (b.x - en.x) / Math.max(1, b.vx)));
+              const cx = b.x - b.vx * tBack;
+              const cy = b.originY + Math.sin((b.age - tBack) * 13 + (b.phase ?? 0)) * (b.crossAmp ?? 24) * (b.crossSign ?? 1);
+              hit = Math.hypot(cx - en.x, cy - en.y) < b.radius + en.radius + 3;
+            } else {
+              hit = Math.hypot(b.x - en.x, b.y - en.y) < b.radius + en.radius + 3;
+            }
             if (hit) {
               b.hitIds.add(en.id);
               // Track raw player DPS before director relief so measuredDps reflects true firepower
@@ -3327,17 +3350,28 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         if (!remove && s.boss && s.boss.dyingTimer <= 0 && !b.hitIds.has(s.boss.id)) {
           const boss = s.boss;
           const halfLen = b.kind === 'laser' ? (b.beamLen ?? 40) * 0.5 : 0;
-          const hit = b.kind === 'laser'
-            ? Math.abs(b.x - boss.x) < boss.radius + halfLen && Math.abs(b.y - boss.y) < boss.radius + (b.beamWidth ?? 4) * 0.7
-            : Math.hypot(b.x - boss.x, b.y - boss.y) < boss.radius + b.radius;
+          let hit = false;
+          let hitX = b.x;
+          let hitY = b.y;
+          if (b.kind === 'laser') {
+            hit = Math.abs(b.x - boss.x) < boss.radius + halfLen && Math.abs(b.y - boss.y) < boss.radius + (b.beamWidth ?? 4) * 0.7;
+          } else if (b.kind === 'cross') {
+            const maxBack = Math.min(b.crossTailSec ?? 0.25, b.age);
+            const tBack = Math.max(0, Math.min(maxBack, (b.x - boss.x) / Math.max(1, b.vx)));
+            hitX = b.x - b.vx * tBack;
+            hitY = b.originY + Math.sin((b.age - tBack) * 13 + (b.phase ?? 0)) * (b.crossAmp ?? 24) * (b.crossSign ?? 1);
+            hit = Math.hypot(hitX - boss.x, hitY - boss.y) < boss.radius + b.radius;
+          } else {
+            hit = Math.hypot(b.x - boss.x, b.y - boss.y) < boss.radius + b.radius;
+          }
           if (hit) {
             b.hitIds.add(boss.id);
             s.damageWindowAccum += b.damage;
             boss.hp -= b.damage;
             boss.flashTimer = 0.05;
             pushParticle({
-              x: b.x,
-              y: b.y,
+              x: hitX,
+              y: hitY,
               vx: -100,
               vy: (Math.random() - 0.5) * 140,
               life: 0.15,
@@ -3504,9 +3538,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           }
         }
 
-        // Carrier deploys fresh mini-drones from its launch bay (respecting dynamic band cap)!
+        // Carrier deploys fresh mini-drones from its launch bay (paused while a boss is active)
         const liveCapNow = Math.min(MAX_ENEMIES, getEnemyBand(effectiveCorrect).max);
-        if (en.kind === 'carrier' && en.x < BATTLE_W - 60 && en.x > 380 && s.enemies.length < liveCapNow) {
+        if (!s.boss && en.kind === 'carrier' && en.x < BATTLE_W - 60 && en.x > 380 && s.enemies.length < liveCapNow) {
           en.specialTimer -= dt;
           if (en.specialTimer <= 0) {
             en.specialTimer = Math.max(2.9, 4.1 - effectiveCorrect * 0.012);
@@ -3548,7 +3582,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                 });
               }
             }
-            if (s.enemies.length < liveCapNow) {
+            if (!s.boss && s.enemies.length < liveCapNow) {
               const dpsNow = getEffectiveDps(p.patternId, effectiveCorrect);
               s.enemies.push(
                 createEnemy('insect', en.x - 18, en.y, 'swoop_dive', effectiveCorrect, dpsNow, {
@@ -3867,6 +3901,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
             });
             s.boss = null;
             s.bossCooldownTimer = s.pendingBossSpawn ? 3.5 : 24;
+            // Seamlessly resume regular waves after a brief celebratory breather
+            s.spawnTimer = 1.5;
+            s.directorHpMult = s.directorHpMult * 0.65 + 0.35;
           }
         } else {
           const enraged = boss.hp < boss.maxHp * 0.55;
@@ -3980,17 +4017,6 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                   kind: 'missile',
                   homing: true,
                 });
-              }
-              if (s.enemies.length < 4 && Math.random() < 0.4) {
-                const dpsNow = getEffectiveDps(p.patternId, effectiveCorrect);
-                s.enemies.push(
-                  createEnemy('drone', boss.x - 36, boss.y + (Math.random() < 0.5 ? -54 : 54), 'swoop_dive', effectiveCorrect, dpsNow, {
-                    vx: -240,
-                    hpMult: 0.55,
-                    radiusOverride: 14,
-                    fireDelay: 1.1,
-                  }),
-                );
               }
             } else {
               // Pattern 4: Hyper Beam Cannon accompanied by flank rings!
@@ -4278,9 +4304,15 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         ? Math.min(1.95, Math.max(1.0, targetVisualScale / finalScale))
         : 1;
 
+      const rawTopFrac = Math.max(0.24, Math.min(0.62, p.combatTopFraction ?? 0.42));
+      if (s.smoothedTopFraction < 0) {
+        s.smoothedTopFraction = rawTopFrac;
+      } else {
+        s.smoothedTopFraction += (rawTopFrac - s.smoothedTopFraction) * 0.14;
+      }
       const overlayBottomPx =
         isNarrowPortrait && !p.isDemo
-          ? cssH * Math.max(0.24, Math.min(0.62, p.combatTopFraction ?? 0.42))
+          ? cssH * s.smoothedTopFraction
           : 0;
       const bottomSafePx = 30;
       const freeBelowPx = cssH - overlayBottomPx - bottomSafePx;
@@ -4339,14 +4371,47 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           ctx.ellipse(b.x, by, rr * 0.4, rr * 0.9, 0, -1.1, 1.1);
           ctx.stroke();
         } else if (b.kind === 'cross') {
-          const br = b.radius * entityScale;
-          ctx.fillStyle = `${b.color}66`;
-          ctx.beginPath();
-          ctx.arc(b.x, by, br * 1.7, 0, Math.PI * 2);
-          ctx.fill();
+          const amp = b.crossAmp ?? 24;
+          const sg = b.crossSign ?? 1;
+          const phase = b.phase ?? 0;
+          const bw = (b.beamWidth ?? 4) * entityScale;
+          const tailSec = b.crossTailSec ?? (bw >= 6.5 * entityScale ? 0.35 : 0.25);
+          const maxBack = Math.min(tailSec, b.age);
+          const segments = Math.max(2, Math.round((maxBack / 0.25) * 15));
+          const dtStep = maxBack / segments;
+          const drawWavePath = () => {
+            ctx.beginPath();
+            for (let sIdx = 0; sIdx <= segments; sIdx++) {
+              const tBack = sIdx * dtStep;
+              const tSample = b.age - tBack;
+              const sx = b.x - b.vx * tBack;
+              const sy = mapY(b.originY + Math.sin(tSample * 13 + phase) * amp * sg);
+              if (sIdx === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            }
+            ctx.stroke();
+          };
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          // Outer soft energy glow
+          ctx.save();
+          ctx.globalAlpha = bulletAlpha * (tailSec > 0.3 ? 0.4 : 0.3);
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = Math.max(10 * entityScale, bw * 2.35);
+          drawWavePath();
+          ctx.restore();
+          // Bright colored inner ribbon
+          ctx.strokeStyle = b.color;
+          ctx.lineWidth = Math.max(4.5 * entityScale, bw * 1.12);
+          drawWavePath();
+          // Crisp pure-white plasma core
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = Math.max(2.0 * entityScale, bw * 0.46);
+          drawWavePath();
+          // Glowing head orb
           ctx.fillStyle = '#FFFFFF';
           ctx.beginPath();
-          ctx.arc(b.x, by, br * 0.85, 0, Math.PI * 2);
+          ctx.arc(b.x, by, Math.max(3.2 * entityScale, bw * 0.56), 0, Math.PI * 2);
           ctx.fill();
         } else if (b.kind === 'missile') {
           const ang = Math.atan2(b.vy * ySpread, b.vx);

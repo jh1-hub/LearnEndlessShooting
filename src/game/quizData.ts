@@ -698,30 +698,39 @@ export function pickNextQuizQuestion(
   let picked: QuizTermEntry;
   if (revengeMode) {
     const progress = readProgress();
-    const weighted = pool
-      .map((entry) => {
-        const solved = progress.solvedTermCounts[entry.term.id] ?? 0;
-        const wrong = progress.wrongTermCounts[entry.term.id] ?? 0;
-        const isUnsolved = solved === 0;
-        const hasWrong = wrong > 0;
-        if (!isUnsolved && !hasWrong) {
-          return {entry, weight: 0};
-        }
-        const netDifficulty = Math.max(0, wrong - solved);
-        const weight =
-          (isUnsolved ? 5 : 0) + wrong * 4 + netDifficulty * 3;
-        return {entry, weight};
-      })
-      .filter((item) => item.weight > 0);
+    const scored = pool.map((entry) => {
+      const solved = progress.solvedTermCounts[entry.term.id] ?? 0;
+      const wrong = progress.wrongTermCounts[entry.term.id] ?? 0;
+      const attempts = solved + wrong;
+      const wrongRate = attempts > 0 ? wrong / attempts : 0;
+      const isUnsolved = solved === 0;
+      const hasWrong = wrong > 0;
+      // Strongly prioritize high wrong-rate questions and low/unanswered terms
+      const scarcityBoost =
+        attempts === 0 ? 18 : attempts === 1 ? 10 : attempts === 2 ? 5 : 0;
+      const accuracyPenalty =
+        wrongRate * 32 +
+        Math.max(0, wrong - solved) * 6 +
+        (hasWrong ? 5 : 0) +
+        (isUnsolved ? 12 : 0);
+      const priority = Math.max(0, accuracyPenalty + scarcityBoost);
+      return {entry, priority};
+    });
 
-    if (weighted.length > 0) {
-      const totalWeight = weighted.reduce((sum, item) => sum + item.weight, 0);
+    const active = scored.filter((item) => item.priority > 0);
+    if (active.length > 0) {
+      active.sort((a, b) => b.priority - a.priority);
+      // Sample with strong weight from the highest-priority slice so weak/unseen items dominate
+      const topSliceCount = Math.max(6, Math.ceil(active.length * 0.35));
+      const candidates = active.slice(0, topSliceCount);
+      const weights = candidates.map((item) => Math.pow(item.priority, 1.35));
+      const totalWeight = weights.reduce((sum, w) => sum + w, 0);
       let roll = Math.random() * totalWeight;
-      picked = weighted[weighted.length - 1].entry;
-      for (const item of weighted) {
-        roll -= item.weight;
+      picked = candidates[candidates.length - 1].entry;
+      for (let i = 0; i < candidates.length; i++) {
+        roll -= weights[i];
         if (roll <= 0) {
-          picked = item.entry;
+          picked = candidates[i].entry;
           break;
         }
       }

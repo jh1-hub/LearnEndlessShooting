@@ -1,6 +1,7 @@
 import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   Check,
+  Flame,
   Layers,
   Maximize2,
   Minimize2,
@@ -27,11 +28,13 @@ import {
   describeAchievedUpgrade,
   MAX_UNIT_LEVEL,
   PATTERN_META,
+  SQUAD_MAX_CORRECT,
 } from '../game/evolution';
 import {
   PlayerProgress,
   readProgress,
   recordPlayRun,
+  recordRevengeUnlocked,
   recordSolvedTerm,
   recordWrongTerm,
 } from '../game/progress';
@@ -60,6 +63,7 @@ const INITIAL_QUIZ_TIME_LIMIT_SEC = 60;
 const MIN_QUIZ_TIME_LIMIT_SEC = 5;
 const CORRECT_FEEDBACK_SEC = 0.9;
 const WRONG_FEEDBACK_SEC = 2.2;
+const ENDING_DURATION_SEC = 15;
 
 function getQuestionTimeLimit(questionIndex: number): number {
   let limit = INITIAL_QUIZ_TIME_LIMIT_SEC;
@@ -221,6 +225,9 @@ export const GameView: React.FC = () => {
   const [quizResult, setQuizResult] = useState<'none' | 'correct' | 'wrong' | 'timeout'>('none');
   const [feedbackMessage, setFeedbackMessage] = useState<string>('');
   const [lastFatalPending, setLastFatalPending] = useState(false);
+  const [revengeMode, setRevengeMode] = useState(false);
+  const [endingPhase, setEndingPhase] = useState<'none' | 'playing' | 'unlock_modal'>('none');
+  const [endingElapsed, setEndingElapsed] = useState(0);
 
   const [telemetry, setTelemetry] = useState<BattleTelemetry>({
     score: 0,
@@ -238,6 +245,9 @@ export const GameView: React.FC = () => {
   totalCorrectRef.current = totalCorrect;
   const shieldRef = useRef(shield);
   shieldRef.current = shield;
+  const revengeModeRef = useRef(revengeMode);
+  revengeModeRef.current = revengeMode;
+  const endingShownRef = useRef(false);
 
   const squadSnapshot = useMemo(
     () => computeSquadSnapshot(selectedPattern, totalCorrect),
@@ -318,21 +328,24 @@ export const GameView: React.FC = () => {
 
   useEffect(() => clearAdvanceTimer, [clearAdvanceTimer]);
 
-  const loadNextQuestion = useCallback((courseId: CourseId, nextQuestionIdx: number) => {
-    const nextQ = pickNextQuizQuestion(usedQuizIdsRef.current, courseId, false);
-    const nextLimit = getQuestionTimeLimit(nextQuestionIdx);
-    questionIndexRef.current = nextQuestionIdx;
-    questionResolvedRef.current = false;
-    timeLimitRef.current = nextLimit;
-    timeRemainingRef.current = nextLimit;
-    battleRef.current?.notifyQuestionStart();
-    setQuestion(nextQ);
-    setTimeLimit(nextLimit);
-    setTimeRemaining(nextLimit);
-    setSelectedChoiceIdx(null);
-    setQuizResult('none');
-    setFeedbackMessage('');
-  }, []);
+  const loadNextQuestion = useCallback(
+    (courseId: CourseId, nextQuestionIdx: number, useRevenge = revengeModeRef.current) => {
+      const nextQ = pickNextQuizQuestion(usedQuizIdsRef.current, courseId, useRevenge);
+      const nextLimit = getQuestionTimeLimit(nextQuestionIdx);
+      questionIndexRef.current = nextQuestionIdx;
+      questionResolvedRef.current = false;
+      timeLimitRef.current = nextLimit;
+      timeRemainingRef.current = nextLimit;
+      battleRef.current?.notifyQuestionStart();
+      setQuestion(nextQ);
+      setTimeLimit(nextLimit);
+      setTimeRemaining(nextLimit);
+      setSelectedChoiceIdx(null);
+      setQuizResult('none');
+      setFeedbackMessage('');
+    },
+    [],
+  );
 
   const recordRunResult = useCallback(() => {
     if (runRecordedRef.current) return;
@@ -350,42 +363,60 @@ export const GameView: React.FC = () => {
     setProgress(recordPlayRun());
   }, [selectedCourse, selectedPattern]);
 
-  const startNewRun = useCallback(() => {
-    clearAdvanceTimer();
-    synthAudio.unlock();
-    runRecordedRef.current = false;
-    usedQuizIdsRef.current = new Set();
-    setTotalCorrect(0);
-    setTotalAnswered(0);
-    setShield(MAX_SHIELD);
-    shieldRef.current = MAX_SHIELD;
-    totalCorrectRef.current = 0;
-    setLastFatalPending(false);
-    setSettingsOpen(false);
-    setHighScoresOpen(false);
-    setCollectionOpen(false);
-    setTelemetry({
-      score: 0,
-      enemiesDefeated: 0,
-      combo: 0,
-      bossActive: false,
-      bossName: '',
-      bossHp: 0,
-      bossMaxHp: 1,
-    });
-    battleRef.current?.resetRun(selectedPattern, selectedCourse);
-    questionIndexRef.current = 0;
-    loadNextQuestion(selectedCourse, 0);
-    bgmManager.restartGameTrack();
-    setGameState('PLAYING');
-  }, [clearAdvanceTimer, loadNextQuestion, selectedCourse, selectedPattern]);
+  const startNewRun = useCallback(
+    (useRevenge = false) => {
+      clearAdvanceTimer();
+      synthAudio.unlock();
+      runRecordedRef.current = false;
+      endingShownRef.current = false;
+      usedQuizIdsRef.current = new Set();
+      revengeModeRef.current = useRevenge;
+      setRevengeMode(useRevenge);
+      setEndingPhase('none');
+      setEndingElapsed(0);
+      setTotalCorrect(0);
+      setTotalAnswered(0);
+      setShield(MAX_SHIELD);
+      shieldRef.current = MAX_SHIELD;
+      totalCorrectRef.current = 0;
+      setLastFatalPending(false);
+      setSettingsOpen(false);
+      setHighScoresOpen(false);
+      setCollectionOpen(false);
+      setTelemetry({
+        score: 0,
+        enemiesDefeated: 0,
+        combo: 0,
+        bossActive: false,
+        bossName: '',
+        bossHp: 0,
+        bossMaxHp: 1,
+      });
+      battleRef.current?.resetRun(selectedPattern, selectedCourse);
+      questionIndexRef.current = 0;
+      loadNextQuestion(selectedCourse, 0, useRevenge);
+      bgmManager.restartGameTrack();
+      setGameState('PLAYING');
+    },
+    [clearAdvanceTimer, loadNextQuestion, selectedCourse, selectedPattern],
+  );
 
   const returnToTitle = useCallback(() => {
     clearAdvanceTimer();
+    battleRef.current?.finishEndingSequence();
+    setEndingPhase('none');
+    setEndingElapsed(0);
     setSettingsOpen(false);
     setGameState('TITLE_MENU');
     setProgress(readProgress());
   }, [clearAdvanceTimer]);
+
+  const finishEndingAndResume = useCallback(() => {
+    battleRef.current?.finishEndingSequence();
+    setEndingPhase('none');
+    setEndingElapsed(0);
+    loadNextQuestion(selectedCourse, questionIndexRef.current + 1, revengeModeRef.current);
+  }, [loadNextQuestion, selectedCourse]);
 
   const handleMissOutcome = useCallback(
     (q: QuizQuestion, choiceIdx: number | null, isTimeout: boolean) => {
@@ -468,8 +499,19 @@ export const GameView: React.FC = () => {
             : `正解！ ${upgrade.label}`,
         );
 
+        // Trigger the 15s cinematic ending on clearing Q100 (even if REVENGE MODE is already unlocked!)
+        if (nextCorrect === SQUAD_MAX_CORRECT && !endingShownRef.current) {
+          endingShownRef.current = true;
+          const updatedProg = recordRevengeUnlocked();
+          setProgress(updatedProg);
+          setEndingElapsed(0);
+          setEndingPhase('playing');
+          battleRef.current?.startEndingSequence();
+          return;
+        }
+
         advanceTimerRef.current = window.setTimeout(() => {
-          loadNextQuestion(selectedCourse, questionIndexRef.current + 1);
+          loadNextQuestion(selectedCourse, questionIndexRef.current + 1, revengeModeRef.current);
         }, CORRECT_FEEDBACK_SEC * 1000);
       } else {
         handleMissOutcome(question, choiceIdx, false);
@@ -490,7 +532,13 @@ export const GameView: React.FC = () => {
 
   // Countdown timer during active question (strictly no side effects inside state updaters)
   useEffect(() => {
-    if (gameState !== 'PLAYING' || !question || quizResult !== 'none' || lastFatalPending) {
+    if (
+      gameState !== 'PLAYING' ||
+      !question ||
+      quizResult !== 'none' ||
+      lastFatalPending ||
+      endingPhase !== 'none'
+    ) {
       return;
     }
     const id = window.setInterval(() => {
@@ -508,11 +556,35 @@ export const GameView: React.FC = () => {
       }
     }, 100);
     return () => window.clearInterval(id);
-  }, [gameState, handleMissOutcome, lastFatalPending, question, quizResult]);
+  }, [endingPhase, gameState, handleMissOutcome, lastFatalPending, question, quizResult]);
 
-  // Keyboard shortcuts: 1-4 / A-D to answer, Escape/P to pause
+  // 15-second cinematic ending progression timer -> opens REVENGE MODE Unlock! modal
+  useEffect(() => {
+    if (endingPhase !== 'playing') return;
+    const startMs = Date.now();
+    const id = window.setInterval(() => {
+      const elapsed = Math.min(ENDING_DURATION_SEC, (Date.now() - startMs) / 1000);
+      setEndingElapsed(elapsed);
+      if (elapsed >= ENDING_DURATION_SEC) {
+        window.clearInterval(id);
+        setEndingPhase('unlock_modal');
+      }
+    }, 80);
+    return () => window.clearInterval(id);
+  }, [endingPhase]);
+
+  // Keyboard shortcuts: 1-4 / A-D to answer, Escape/P to pause, Enter/Space on Unlock modal
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (endingPhase === 'unlock_modal') {
+        if (e.code === 'Enter' || e.code === 'Space') {
+          e.preventDefault();
+          finishEndingAndResume();
+        }
+        return;
+      }
+      if (endingPhase === 'playing') return;
+
       if (e.code === 'Escape' || e.code === 'KeyP') {
         if (settingsOpen) {
           setSettingsOpen(false);
@@ -556,7 +628,16 @@ export const GameView: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [collectionOpen, gameState, handleAnswerSelect, highScoresOpen, quizResult, settingsOpen]);
+  }, [
+    collectionOpen,
+    endingPhase,
+    finishEndingAndResume,
+    gameState,
+    handleAnswerSelect,
+    highScoresOpen,
+    quizResult,
+    settingsOpen,
+  ]);
 
   const handlePierceImpact = useCallback((remainingShield: number) => {
     setShield(remainingShield);
@@ -623,7 +704,11 @@ export const GameView: React.FC = () => {
   };
 
   return (
-    <div className="relative w-screen h-[100dvh] bg-[#050811] text-slate-100 overflow-hidden select-none">
+    <div
+      className={`relative w-screen h-[100dvh] text-slate-100 overflow-hidden select-none transition-colors duration-700 ${
+        revengeMode ? 'bg-[#120308]' : 'bg-[#050811]'
+      }`}
+    >
       {/* === FULL-BLEED PLAYING / PAUSED / GAME OVER LAYOUT === */}
       {gameState !== 'TITLE_MENU' && (
         <div className="relative w-full h-full">
@@ -637,6 +722,8 @@ export const GameView: React.FC = () => {
               shield={shield}
               maxShield={MAX_SHIELD}
               settings={settings}
+              revengeMode={revengeMode}
+              endingActive={endingPhase !== 'none'}
               combatTopFraction={combatTopFraction}
               onTelemetry={setTelemetry}
               onFatalDestroyed={handleFatalDestroyed}
@@ -645,10 +732,12 @@ export const GameView: React.FC = () => {
             />
           </div>
 
-          {/* Ultra-Transparent Top HUD + Quiz + 4 Choices Overlay */}
+          {/* Ultra-Transparent Top HUD + Quiz + 4 Choices Overlay (hidden during 15s Q100 ending) */}
           <div
             ref={topOverlayRef}
-            className="pointer-events-none fixed inset-x-0 top-0 z-10 pb-3"
+            className={`pointer-events-none fixed inset-x-0 top-0 z-10 pb-3 transition-opacity duration-500 ${
+              endingPhase !== 'none' ? 'opacity-0 invisible' : 'opacity-100'
+            }`}
           >
             {/* Slim Top Status Row */}
             <header className="w-full px-3 sm:px-5 pt-2.5 pb-1.5 flex items-center justify-between gap-3">
@@ -680,6 +769,14 @@ export const GameView: React.FC = () => {
 
               {/* Center Progress */}
               <div className="hidden sm:flex items-center gap-2 text-xs font-mono text-slate-100/90 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)] truncate min-w-0">
+                {revengeMode && (
+                  <>
+                    <span className="text-rose-400 font-bold tracking-wider whitespace-nowrap">
+                      REVENGE
+                    </span>
+                    <span className="text-white/35">·</span>
+                  </>
+                )}
                 <span className="font-semibold tabular-nums">{totalCorrect}</span>
                 <span className="text-white/35">·</span>
                 <span
@@ -902,8 +999,20 @@ export const GameView: React.FC = () => {
           </div>
 
           {/* Subtle Bottom Formation Line */}
-          <div className="pointer-events-none fixed bottom-2 inset-x-3 z-10 flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)]">
+          <div
+            className={`pointer-events-none fixed bottom-2 inset-x-3 z-10 flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-mono drop-shadow-[0_1px_2px_rgba(0,0,0,0.95)] transition-opacity duration-500 ${
+              endingPhase !== 'none' ? 'opacity-0 invisible' : 'opacity-100'
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-200/90">
+              {revengeMode && (
+                <>
+                  <span className="sm:hidden text-rose-400 font-bold tracking-wider whitespace-nowrap">
+                    REVENGE
+                  </span>
+                  <span className="sm:hidden text-white/30">·</span>
+                </>
+              )}
               {squadSnapshot.units.map((u, idx) => (
                 <React.Fragment key={u.patternId}>
                   {idx > 0 && <span className="text-white/30">·</span>}
@@ -926,6 +1035,135 @@ export const GameView: React.FC = () => {
               {telemetry.enemiesDefeated}
             </div>
           </div>
+
+          {/* === 15-SECOND CINEMATIC Q100 ENDING OVERLAY === */}
+          {endingPhase === 'playing' && (
+            <div className="fixed inset-0 z-30 flex flex-col items-center justify-between p-6 pointer-events-none">
+              {/* Top Mission Clear Banner */}
+              <div
+                className={`text-center pt-6 sm:pt-10 transition-opacity duration-700 ${
+                  endingElapsed < 11.2 ? 'opacity-100' : 'opacity-0'
+                }`}
+              >
+                <div className="font-mono text-[11px] sm:text-xs tracking-[0.38em] text-amber-300/90 uppercase drop-shadow-[0_1px_6px_rgba(0,0,0,0.95)]">
+                  {COURSES[selectedCourse].name} · 100 CLEARED
+                </div>
+                <h2 className="font-display text-3xl sm:text-5xl font-extrabold tracking-wider text-white mt-2 drop-shadow-[0_4px_24px_rgba(250,204,21,0.45)]">
+                  {endingElapsed < 3.5
+                    ? 'SECTOR CLEARED'
+                    : endingElapsed < 7.5
+                      ? 'FINAL FORMATION'
+                      : 'OPERATION COMPLETE'}
+                </h2>
+                <div className="w-28 h-0.5 mx-auto mt-3 bg-gradient-to-r from-transparent via-amber-300 to-transparent" />
+              </div>
+
+              {/* Lower-Center Rotating Credit Cards (leaves the V-formation completely visible!) */}
+              <div className="w-full max-w-xl pb-10 sm:pb-14 text-center">
+                {endingElapsed < 3.5 && (
+                  <div className="font-mono text-xs sm:text-sm tracking-[0.22em] text-cyan-200/95 drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
+                    ALL SQUAD UNITS MAXED · OVERDRIVE READY
+                  </div>
+                )}
+
+                {endingElapsed >= 3.5 && endingElapsed < 7.5 && (
+                  <div className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 font-mono text-xs sm:text-sm drop-shadow-[0_2px_10px_rgba(0,0,0,0.95)]">
+                    {squadSnapshot.units.map((u, idx) => (
+                      <div key={u.patternId} className="flex items-center gap-1.5">
+                        <span className="text-slate-400 text-[10px]">
+                          {idx === 0 ? 'LEAD' : `OPT-${idx}`}
+                        </span>
+                        <span
+                          className="font-bold tracking-wide"
+                          style={{color: u.loadout.accentColor}}
+                        >
+                          {PATTERN_META[u.patternId].name}
+                        </span>
+                        <span className="text-amber-300 text-[10px] font-bold">MAX</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {endingElapsed >= 7.5 && endingElapsed < 11.2 && (
+                  <div className="grid grid-cols-3 gap-4 max-w-md mx-auto font-mono tabular-nums drop-shadow-[0_2px_12px_rgba(0,0,0,0.95)]">
+                    <div>
+                      <div className="text-[10px] tracking-[0.24em] text-slate-300/80">SCORE</div>
+                      <div className="text-lg sm:text-2xl font-bold text-white mt-0.5">
+                        {telemetry.score.toLocaleString()}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] tracking-[0.24em] text-slate-300/80">KILLS</div>
+                      <div className="text-lg sm:text-2xl font-bold text-cyan-300 mt-0.5">
+                        {telemetry.enemiesDefeated}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] tracking-[0.24em] text-slate-300/80">ACC</div>
+                      <div className="text-lg sm:text-2xl font-bold text-emerald-300 mt-0.5">
+                        {accuracyPct}%
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {endingElapsed >= 11.2 && (
+                  <div className="text-center animate-pulse">
+                    <div className="font-mono text-[11px] tracking-[0.42em] text-rose-300 uppercase drop-shadow-[0_1px_8px_rgba(0,0,0,0.95)]">
+                      ALERT · NEW PROTOCOL
+                    </div>
+                    <div className="font-display text-2xl sm:text-4xl font-extrabold tracking-[0.14em] text-rose-400 mt-1.5 drop-shadow-[0_0_24px_rgba(244,63,94,0.65)]">
+                      OVERDRIVE ENGAGED
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Bottom hairline progress bar & subtle SKIP button */}
+              <div className="fixed inset-x-0 bottom-0 h-1 bg-white/10">
+                <div
+                  className={`h-full transition-[width] duration-100 ${
+                    endingElapsed >= 11.0 ? 'bg-rose-500' : 'bg-amber-300'
+                  }`}
+                  style={{width: `${Math.min(100, (endingElapsed / ENDING_DURATION_SEC) * 100)}%`}}
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setEndingPhase('unlock_modal')}
+                className="pointer-events-auto fixed bottom-4 right-4 px-3 py-1.5 rounded-md bg-slate-950/60 hover:bg-slate-900/90 border border-white/20 text-[11px] font-mono tracking-widest text-slate-200 cursor-pointer transition-colors"
+              >
+                SKIP
+              </button>
+            </div>
+          )}
+
+          {/* === REVENGE MODE Unlock! MODAL (Always shown after 100th clear) === */}
+          {endingPhase === 'unlock_modal' && (
+            <div className="fixed inset-0 z-40 bg-[#120308]/68 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="w-full max-w-sm bg-[#16060D]/92 border border-rose-500/55 rounded-xl p-6 text-center flex flex-col gap-5 shadow-[0_0_60px_rgba(244,63,94,0.28)]">
+                <div className="flex flex-col items-center gap-2">
+                  <div className="w-12 h-12 rounded-full bg-rose-500/20 border border-rose-400/60 flex items-center justify-center text-rose-400">
+                    <Flame className="w-6 h-6" />
+                  </div>
+                  <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-wide text-white mt-1">
+                    REVENGE MODE Unlock!
+                  </h2>
+                  <p className="text-xs text-rose-100/80 leading-relaxed mt-1">
+                    ホーム画面から誤答率の高い問題・回答数の少ない問題を優先出題する REVENGE MODE がプレイできます。OKを押すと101問目以降を再開します。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={finishEndingAndResume}
+                  className="w-full py-3 px-6 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-display font-extrabold tracking-widest text-base transition-colors cursor-pointer"
+                >
+                  OK
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -1059,20 +1297,32 @@ export const GameView: React.FC = () => {
             </div>
 
             {/* Minimal CTA Row */}
-            <div className="flex items-center justify-between gap-4 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="font-mono text-[11px] text-slate-300/80 tabular-nums">
                 {progress.solvedTermIds.length}/{TOTAL_QUIZ_TERM_COUNT}
                 <span className="mx-2 text-white/25">·</span>
                 HI {highScore.toLocaleString()}
               </div>
-              <button
-                type="button"
-                onClick={startNewRun}
-                className="min-w-[168px] py-3 px-8 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-extrabold tracking-wider text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-2"
-              >
-                <Play className="w-4 h-4 fill-slate-950" />
-                PLAY
-              </button>
+              <div className="flex items-center gap-2.5 ml-auto">
+                {progress.revengeUnlocked && (
+                  <button
+                    type="button"
+                    onClick={() => startNewRun(true)}
+                    className="min-w-[144px] py-3 px-6 rounded-lg bg-rose-600 hover:bg-rose-500 border border-rose-300/40 text-white font-display font-extrabold tracking-wider text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-2"
+                  >
+                    <Flame className="w-4 h-4 fill-white" />
+                    REVENGE
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => startNewRun(false)}
+                  className="min-w-[152px] py-3 px-8 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-extrabold tracking-wider text-base transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-2"
+                >
+                  <Play className="w-4 h-4 fill-slate-950" />
+                  PLAY
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1094,7 +1344,7 @@ export const GameView: React.FC = () => {
             </button>
             <button
               type="button"
-              onClick={startNewRun}
+              onClick={() => startNewRun(revengeMode)}
               className="w-full py-2.5 rounded-lg bg-white/10 hover:bg-white/18 text-slate-100 font-semibold text-sm tracking-wide cursor-pointer"
             >
               RETRY
@@ -1119,6 +1369,9 @@ export const GameView: React.FC = () => {
                 GAME OVER
               </h2>
               <div className="text-[11px] font-mono text-slate-300/80 mt-1">
+                {revengeMode && (
+                  <span className="text-rose-400 font-bold mr-1.5">REVENGE ·</span>
+                )}
                 {COURSES[selectedCourse].name} · {PATTERN_META[selectedPattern].name}
               </div>
             </div>
@@ -1153,8 +1406,12 @@ export const GameView: React.FC = () => {
             <div className="flex gap-2.5">
               <button
                 type="button"
-                onClick={startNewRun}
-                className="flex-1 py-2.5 px-4 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-display font-extrabold tracking-wide text-sm cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                onClick={() => startNewRun(revengeMode)}
+                className={`flex-1 py-2.5 px-4 rounded-lg font-display font-extrabold tracking-wide text-sm cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                  revengeMode
+                    ? 'bg-rose-500 hover:bg-rose-400 text-white'
+                    : 'bg-cyan-400 hover:bg-cyan-300 text-slate-950'
+                }`}
               >
                 <RotateCcw className="w-4 h-4" />
                 RETRY

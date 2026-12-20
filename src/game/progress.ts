@@ -6,6 +6,7 @@ export interface PlayerProgress {
   tutorialCompleted: boolean;
   clearedStage8: boolean;
   enteredEndless: boolean;
+  revengeUnlocked: boolean;
   solvedTermIds: number[];
   solvedTermCounts: Record<number, number>;
   wrongTermCounts: Record<number, number>;
@@ -19,6 +20,7 @@ const DEFAULT_PROGRESS: PlayerProgress = {
   tutorialCompleted: false,
   clearedStage8: false,
   enteredEndless: false,
+  revengeUnlocked: false,
   solvedTermIds: [],
   solvedTermCounts: {},
   wrongTermCounts: {},
@@ -98,6 +100,7 @@ export function readProgress(): PlayerProgress {
         : 0;
     const clearedStage8 = Boolean(parsed.clearedStage8);
     const enteredEndless = Boolean(parsed.enteredEndless);
+    const revengeUnlocked = Boolean(parsed.revengeUnlocked);
     const highestClearedStage = Math.max(
       parsedHighestStage,
       clearedStage8 || enteredEndless ? 8 : 0,
@@ -116,6 +119,7 @@ export function readProgress(): PlayerProgress {
       tutorialCompleted: parsedTutorialCompleted,
       clearedStage8,
       enteredEndless,
+      revengeUnlocked,
       solvedTermIds,
       solvedTermCounts: counts,
       wrongTermCounts: wrongCounts,
@@ -191,6 +195,18 @@ export function recordEndlessEntry(): PlayerProgress {
   if (current.enteredEndless) return current;
   const next: PlayerProgress = {
     ...current,
+    enteredEndless: true,
+  };
+  writeProgress(next);
+  return next;
+}
+
+export function recordRevengeUnlocked(): PlayerProgress {
+  const current = readProgress();
+  if (current.revengeUnlocked) return current;
+  const next: PlayerProgress = {
+    ...current,
+    revengeUnlocked: true,
     enteredEndless: true,
   };
   writeProgress(next);

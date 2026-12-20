@@ -28,6 +28,8 @@ export interface AutoBattleHandle {
   ) => number;
   notifyQuestionStart: () => void;
   triggerMissAttack: (remainingShieldAfterHit: number) => void;
+  startEndingSequence: () => void;
+  finishEndingSequence: () => void;
 }
 
 export interface BattleTelemetry {
@@ -50,6 +52,8 @@ interface AutoBattleCanvasProps {
   settings: GameSettings;
   isDemo?: boolean;
   demoLevel?: number;
+  revengeMode?: boolean;
+  endingActive?: boolean;
   combatTopFraction?: number; // 0..0.5 fraction of screen height reserved visually for top translucent quiz
   onTelemetry: (data: BattleTelemetry) => void;
   onFatalDestroyed: () => void;
@@ -1378,6 +1382,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
   settings,
   isDemo = false,
   demoLevel = 22,
+  revengeMode = false,
+  endingActive = false,
   combatTopFraction = 0,
   onTelemetry,
   onFatalDestroyed,
@@ -1394,6 +1400,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     settings,
     isDemo,
     demoLevel,
+    revengeMode,
+    endingActive,
     combatTopFraction,
     onTelemetry,
     onFatalDestroyed,
@@ -1408,6 +1416,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     settings,
     isDemo,
     demoLevel,
+    revengeMode,
+    endingActive,
     combatTopFraction,
     onTelemetry,
     onFatalDestroyed,
@@ -1452,6 +1462,10 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     autoTargetY: BATTLE_H / 2,
     smoothPrimaryY: BATTLE_H / 2,
     smoothedTopFraction: -1,
+    endingMode: false,
+    endingTime: 0,
+    endingClearDone: false,
+    endingWaveTimer: 0,
     portraitBelowMode: null as boolean | null,
     portraitLastW: 0,
     portraitLastH: 0,
@@ -1521,6 +1535,10 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     s.autoTargetX = 220;
     s.autoTargetY = BATTLE_H / 2;
     s.smoothPrimaryY = BATTLE_H / 2;
+    s.endingMode = false;
+    s.endingTime = 0;
+    s.endingClearDone = false;
+    s.endingWaveTimer = 0;
     s.units = [makeUnitRuntime(0, 220, BATTLE_H / 2)];
     s.playerBullets = [];
     s.enemyBullets = [];
@@ -1585,6 +1603,33 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     },
     notifyQuestionStart: () => {
       simRef.current.questionCombatScore = 0;
+    },
+    startEndingSequence: () => {
+      const s = simRef.current;
+      s.endingMode = true;
+      s.endingTime = 0;
+      s.endingClearDone = false;
+      s.endingWaveTimer = 0.25;
+      s.missSequenceActive = false;
+      s.invulnTimer = 20;
+      s.whiteFlashTimer = 0.55;
+      if (propsRef.current.settings.screenShake) {
+        s.shakeTimer = 0.35;
+        s.shakeIntensity = 8;
+      }
+      synthAudio.playLevelUp();
+    },
+    finishEndingSequence: () => {
+      const s = simRef.current;
+      s.endingMode = false;
+      s.endingTime = 0;
+      s.endingClearDone = false;
+      s.pendingBossSpawn = false;
+      s.bossCooldownTimer = 0;
+      s.invulnTimer = 2.0;
+      s.spawnTimer = 1.6;
+      s.whiteFlashTimer = 0.25;
+      s.directorHpMult = 1.0;
     },
     applyCorrectUpgrade: (
       newTotalCorrect: number,
@@ -2795,6 +2840,140 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       }
       if (s.units.length > squad.units.length) {
         s.units.length = squad.units.length;
+      }
+
+      // === CINEMATIC 15-SECOND ENDING CHOREOGRAPHY (Q100 CLEAR) ===
+      if (s.endingMode) {
+        s.endingTime = Math.min(15, s.endingTime + dt);
+        const et = s.endingTime;
+
+        // Clear all active threats in one celebratory chain burst on frame 1
+        if (!s.endingClearDone) {
+          s.endingClearDone = true;
+          for (const en of s.enemies) {
+            spawnExplosion(en.x, en.y, '#FDE047', 10, Math.max(16, en.radius), en.isElite);
+          }
+          s.enemies = [];
+          if (s.boss) {
+            spawnExplosion(s.boss.x, s.boss.y, '#FDE047', 28, 72, true);
+            spawnExplosion(s.boss.x - 36, s.boss.y - 24, '#22D3EE', 16, 48, true);
+            s.boss = null;
+          }
+          for (let i = 0; i < s.enemyBullets.length; i += 2) {
+            const eb = s.enemyBullets[i];
+            pushParticle({
+              x: eb.x,
+              y: eb.y,
+              vx: 0,
+              vy: 0,
+              life: 0.38,
+              maxLife: 0.38,
+              size: 10,
+              color: '#FDE047',
+              ring: true,
+              grow: 95,
+            });
+          }
+          s.enemyBullets = [];
+          s.playerBullets = [];
+          if (!p.isDemo) synthAudio.playExplosion(true);
+        }
+
+        // Accelerate starfield into golden/crimson hyperspace warp streaks
+        const warpRamp =
+          et < 2.2
+            ? 1 + (et / 2.2) * 1.8
+            : et < 11.2
+              ? 2.8 + Math.min(7.8, ((et - 2.2) / 5.5) * 7.8)
+              : 10.6 - ((et - 11.2) / 3.8) * 6.5;
+        s.bgOffset += course.scrollSpeed * warpRamp * dt;
+        for (const st of s.stars) {
+          st.x -= st.speed * warpRamp * 1.35 * dt;
+          if (st.x < -80) {
+            st.x = BATTLE_W + 40;
+            st.y = Math.random() * BATTLE_H;
+          }
+        }
+
+        // Celebratory shockwave pulses + sound cues across the 3 phases
+        s.endingWaveTimer -= dt;
+        if (s.endingWaveTimer <= 0 && s.units[0]) {
+          const isClimax = et >= 11.0;
+          s.endingWaveTimer = isClimax ? 0.65 : 1.35;
+          pushParticle({
+            x: s.units[0].x,
+            y: s.units[0].y,
+            vx: 0,
+            vy: 0,
+            life: 0.9,
+            maxLife: 0.9,
+            size: 24,
+            color: isClimax ? '#FB7185' : '#FDE047',
+            ring: true,
+            grow: 520,
+          });
+          if (et > 3.2 && et < 3.9 && !p.isDemo) {
+            synthAudio.playLevelUp();
+          } else if (et > 11.0 && et < 11.6 && !p.isDemo) {
+            synthAudio.playWarning();
+            s.whiteFlashTimer = 0.45;
+          }
+        }
+
+        // Glide the 4 maxed fighters smoothly into a majestic V-formation
+        const vOffsets = [
+          {dx: 0, dy: 0},
+          {dx: -86, dy: -98},
+          {dx: -86, dy: 98},
+          {dx: -178, dy: 0},
+        ];
+        const centerTargetX =
+          et < 2.5 ? BATTLE_W * 0.42 : et < 11.2 ? BATTLE_W * 0.5 + Math.sin(et * 0.7) * 32 : BATTLE_W * 0.52;
+        const centerTargetY = BATTLE_H * 0.5 + Math.sin(et * 1.15) * 18;
+        for (let i = 0; i < s.units.length; i++) {
+          const u = s.units[i];
+          const uState = squad.units[i];
+          const vo = vOffsets[i] ?? {dx: -120, dy: (i % 2 === 0 ? 1 : -1) * 80};
+          const tx = centerTargetX + vo.dx;
+          const ty = centerTargetY + vo.dy + Math.sin(et * 2.0 + i * 0.8) * 6;
+          u.x += (tx - u.x) * Math.min(1, 2.4 * dt);
+          u.y += (ty - u.y) * Math.min(1, 2.4 * dt);
+          u.vx = (tx - u.x) * 2.2;
+          u.vy = (ty - u.y) * 2.2;
+          u.tilt += (Math.max(-0.16, Math.min(0.16, u.vy * 0.001)) - u.tilt) * Math.min(1, 6 * dt);
+          if (uState) {
+            u.orbitAngle += (uState.loadout.orbitSpinSpeed + 1.8) * dt;
+            for (let d = 0; d < uState.loadout.droneCount; d++) {
+              const dtgtX = u.x - 38 - d * 18;
+              const dtgtY = u.y + Math.sin(et * 3.6 + d * 1.6) * (24 + d * 10);
+              if (!u.dronePos[d]) u.dronePos[d] = {x: dtgtX, y: dtgtY};
+              u.dronePos[d].x += (dtgtX - u.dronePos[d].x) * Math.min(1, 7 * dt);
+              u.dronePos[d].y += (dtgtY - u.dronePos[d].y) * Math.min(1, 7 * dt);
+            }
+          }
+          if (u.pulseTimer > 0) u.pulseTimer = Math.max(0, u.pulseTimer - dt);
+        }
+
+        // Update particles & callouts during ending
+        for (let i = s.particles.length - 1; i >= 0; i--) {
+          const pt = s.particles[i];
+          pt.life -= dt;
+          if (pt.life <= 0) {
+            s.particles.splice(i, 1);
+            continue;
+          }
+          pt.x += pt.vx * dt;
+          pt.y += pt.vy * dt;
+          if (pt.ring && pt.grow) pt.size += pt.grow * dt;
+          if (pt.shard && pt.rot !== undefined && pt.vrot !== undefined) pt.rot += pt.vrot * dt;
+        }
+        for (let i = s.callouts.length - 1; i >= 0; i--) {
+          const c = s.callouts[i];
+          c.life -= dt;
+          c.y -= 24 * dt;
+          if (c.life <= 0) s.callouts.splice(i, 1);
+        }
+        return;
       }
 
       // Player fatal destruction burst
@@ -4281,34 +4460,67 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 1. Full-bleed edge-to-edge sky gradient (cached per course/viewport height)
-      const glowH = Math.min(cssH * 0.42, 280);
-      const bgKey = `${p.courseId}:${cssH}`;
+      // 1. Full-bleed edge-to-edge sky gradient (dramatically shifted for REVENGE MODE & ending climax!)
+      const isEndingClimax = s.endingMode && s.endingTime >= 10.8;
+      const isRevengeTheme = Boolean(p.revengeMode) || isEndingClimax;
+      const palSkyTop = isRevengeTheme ? '#1B030A' : course.skyTop;
+      const palSkyBottom = isRevengeTheme ? '#4E071B' : course.skyBottom;
+      const palHorizon = isRevengeTheme ? '#F43F5E' : course.horizonColor;
+      const palBuilding = isRevengeTheme ? '#21040D' : course.buildingColor;
+      const palAccent = isRevengeTheme ? '#FB7185' : course.accentColor;
+
+      const glowH = Math.min(cssH * 0.48, 320);
+      const bgKey = `${p.courseId}:${cssH}:${isRevengeTheme ? 'rev' : 'std'}`;
       if (bgKey !== cachedBgKey || !cachedSkyGrad || !cachedHGlowGrad) {
         cachedBgKey = bgKey;
         cachedSkyGrad = ctx.createLinearGradient(0, 0, 0, cssH);
-        cachedSkyGrad.addColorStop(0, course.skyTop);
-        cachedSkyGrad.addColorStop(1, course.skyBottom);
+        cachedSkyGrad.addColorStop(0, palSkyTop);
+        cachedSkyGrad.addColorStop(1, palSkyBottom);
         cachedHGlowGrad = ctx.createLinearGradient(0, cssH - glowH, 0, cssH);
         cachedHGlowGrad.addColorStop(0, 'rgba(0,0,0,0)');
-        cachedHGlowGrad.addColorStop(1, `${course.horizonColor}3A`);
+        cachedHGlowGrad.addColorStop(1, isRevengeTheme ? `${palHorizon}75` : `${palHorizon}3A`);
       }
       ctx.fillStyle = cachedSkyGrad;
       ctx.fillRect(0, 0, cssW, cssH);
 
-      // 2. Full-bleed stars mapped seamlessly across the whole viewport
-      for (const st of s.stars) {
-        ctx.fillStyle = `rgba(226,232,240,${st.alpha})`;
-        ctx.fillRect((st.x / BATTLE_W) * cssW, (st.y / BATTLE_H) * cssH, st.size, st.size);
+      // 2. Full-bleed stars (stretch into glowing hyperspace streaks during the 15s ending!)
+      if (s.endingMode && s.endingTime >= 2.0) {
+        const streakLen = Math.min(
+          150,
+          14 + ((s.endingTime - 2.0) / 5.0) * 110,
+        );
+        const streakColor =
+          s.endingTime >= 10.8
+            ? 'rgba(251,113,133,'
+            : s.endingTime >= 6.8
+              ? 'rgba(253,224,71,'
+              : 'rgba(103,232,249,';
+        for (const st of s.stars) {
+          const sx = (st.x / BATTLE_W) * cssW;
+          const sy = (st.y / BATTLE_H) * cssH;
+          ctx.fillStyle = `${streakColor}${Math.min(0.95, st.alpha + 0.15)})`;
+          ctx.fillRect(sx, sy, streakLen * (st.speed / 85), Math.max(1.2, st.size * 0.72));
+        }
+      } else {
+        for (const st of s.stars) {
+          ctx.fillStyle = isRevengeTheme
+            ? `rgba(254,205,211,${st.alpha})`
+            : `rgba(226,232,240,${st.alpha})`;
+          ctx.fillRect((st.x / BATTLE_W) * cssW, (st.y / BATTLE_H) * cssH, st.size, st.size);
+        }
       }
 
-      // 3. Full-bleed horizon glow anchored to viewport bottom
+      // 3. Full-bleed horizon glow anchored to viewport bottom (gentle crimson pulse in REVENGE MODE)
+      if (isRevengeTheme) {
+        ctx.globalAlpha = 0.78 + Math.sin(s.time * 2.1) * 0.2;
+      }
       ctx.fillStyle = cachedHGlowGrad;
       ctx.fillRect(0, cssH - glowH, cssW, glowH);
+      if (isRevengeTheme) ctx.globalAlpha = 1;
 
       // 4. Full-bleed parallax skyline anchored cleanly to bottom edge
       const farScaleX = cssW / (18 * 92);
-      ctx.fillStyle = `${course.buildingColor}BB`;
+      ctx.fillStyle = `${palBuilding}BB`;
       for (const b of s.buildingsFar) {
         const bw = b.w * Math.max(1, farScaleX * 1.18);
         const bx = (b.x / (18 * 92)) * cssW;
@@ -4316,43 +4528,48 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         ctx.fillRect(bx, cssH - bh, bw, bh);
         if (bx + bw > cssW) ctx.fillRect(bx - cssW, cssH - bh, bw, bh);
       }
-      ctx.fillStyle = course.buildingColor;
+      ctx.fillStyle = palBuilding;
       for (const b of s.buildingsNear) {
         const bw = b.w * Math.max(1, (cssW / (14 * 118)) * 1.18);
         const bx = (b.x / (14 * 118)) * cssW;
         const bh = b.h * (cssH < 560 ? 0.62 : 0.9);
         ctx.fillRect(bx, cssH - bh, bw, bh);
-        ctx.fillStyle = `${course.accentColor}26`;
+        ctx.fillStyle = isRevengeTheme ? 'rgba(251,113,133,0.34)' : `${palAccent}26`;
         ctx.fillRect(bx + 8, cssH - bh + 12, Math.max(8, bw - 16), 3);
-        ctx.fillStyle = course.buildingColor;
+        ctx.fillStyle = palBuilding;
       }
 
-      // Subtle tactical speed grid lines across full width (intensifies with threat tier!)
+      // Subtle tactical speed grid lines across full width (intensifies with threat tier / REVENGE!)
       const threatTier = getThreatTier(effectiveCorrect);
-      ctx.strokeStyle =
-        threatTier >= 4
+      ctx.strokeStyle = isRevengeTheme
+        ? 'rgba(251,113,133,0.34)'
+        : threatTier >= 4
           ? 'rgba(253,224,71,0.22)'
           : threatTier >= 3
             ? 'rgba(244,63,94,0.2)'
-            : `${course.accentColor}18`;
-      ctx.lineWidth = threatTier >= 3 ? 1.4 : 1;
+            : `${palAccent}18`;
+      ctx.lineWidth = isRevengeTheme || threatTier >= 3 ? 1.4 : 1;
       for (let gx = -((s.bgOffset * (0.8 + threatTier * 0.14)) % 128); gx < cssW + 128; gx += 128) {
         ctx.beginPath();
         ctx.moveTo(gx, cssH - 52);
         ctx.lineTo(gx - 38, cssH);
         ctx.stroke();
       }
-      // Ambient horizontal energy wind streaks at Threat Tier 2+
-      if (threatTier >= 2) {
-        ctx.strokeStyle = threatTier >= 4 ? 'rgba(253,224,71,0.16)' : 'rgba(251,113,133,0.13)';
-        ctx.lineWidth = 1.2;
-        const streakCount = threatTier * 3;
+      // Ambient horizontal energy wind streaks / crimson embers in REVENGE MODE or Threat Tier 2+
+      if (isRevengeTheme || threatTier >= 2) {
+        ctx.strokeStyle = isRevengeTheme
+          ? 'rgba(253,164,175,0.26)'
+          : threatTier >= 4
+            ? 'rgba(253,224,71,0.16)'
+            : 'rgba(251,113,133,0.13)';
+        ctx.lineWidth = isRevengeTheme ? 1.6 : 1.2;
+        const streakCount = isRevengeTheme ? 14 : threatTier * 3;
         for (let k = 0; k < streakCount; k++) {
           const sx = cssW - (((s.time * (520 + k * 70) + k * 213) % (cssW + 240)) - 120);
-          const sy = ((k * 137 + 40) % cssH);
+          const sy = (k * 137 + 40) % cssH;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx + 80 + threatTier * 18, sy);
+          ctx.lineTo(sx + 80 + (isRevengeTheme ? 65 : threatTier * 18), sy);
           ctx.stroke();
         }
       }
@@ -4404,7 +4621,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       } else if (s.portraitBelowMode && freeBelowPx < 110) {
         s.portraitBelowMode = false;
       }
-      const placeBelowChoices = Boolean(isNarrowPortrait && !p.isDemo && s.portraitBelowMode);
+      const placeBelowChoices = Boolean(
+        isNarrowPortrait && !p.isDemo && !s.endingMode && s.portraitBelowMode,
+      );
 
       const safeFreeBelowPx = Math.max(120, freeBelowPx);
       const targetYSpread = isNarrowPortrait

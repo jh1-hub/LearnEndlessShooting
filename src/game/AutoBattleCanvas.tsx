@@ -226,10 +226,11 @@ interface UnitRuntime {
   dronePos: Array<{x: number; y: number}>;
 }
 
-const MAX_PLAYER_BULLETS = 320;
-const MAX_ENEMY_BULLETS = 120;
+const MAX_PLAYER_BULLETS = 180;
+const MAX_ENEMY_BULLETS = 96;
 const MAX_ENEMIES = 20;
-const MAX_PARTICLES = 240;
+const MAX_PARTICLES = 150;
+const MAX_CALLOUTS = 8;
 const PLAYER_HIT_RADIUS = 32;
 
 function getThreatTier(effectiveCorrect: number): number {
@@ -340,6 +341,7 @@ function drawShipHull(
   plumeScale: number,
   time: number,
   isFlashWhite = false,
+  simpleAura = false,
 ) {
   ctx.save();
   ctx.scale(scale, scale);
@@ -347,16 +349,22 @@ function drawShipHull(
   // Power Aura rings around hull
   if (auraLevel >= 1) {
     const pulse = 0.85 + Math.sin(time * (4 + auraLevel * 1.5)) * 0.15;
-    const auraRadius = (30 + auraLevel * 6) * pulse;
+    const auraRadius = Math.max(12, (30 + auraLevel * 6) * pulse);
     const alpha = Math.min(0.45, 0.12 + auraLevel * 0.08);
-    ctx.save();
-    const grad = ctx.createRadialGradient(0, 0, 8, 0, 0, auraRadius);
-    grad.addColorStop(0, `${accent}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`);
-    grad.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(0, 0, auraRadius, 0, Math.PI * 2);
-    ctx.fill();
+    if (simpleAura) {
+      ctx.fillStyle = `${accent}${Math.round(alpha * 115).toString(16).padStart(2, '0')}`;
+      ctx.beginPath();
+      ctx.arc(0, 0, auraRadius * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      const grad = ctx.createRadialGradient(0, 0, 8, 0, 0, auraRadius);
+      grad.addColorStop(0, `${accent}${Math.round(alpha * 255).toString(16).padStart(2, '0')}`);
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, auraRadius, 0, Math.PI * 2);
+      ctx.fill();
+    }
     if (auraLevel >= 3) {
       ctx.strokeStyle = `${accent}88`;
       ctx.lineWidth = 1.6;
@@ -364,12 +372,11 @@ function drawShipHull(
       ctx.ellipse(-2, 0, auraRadius * 0.95, auraRadius * 0.62, 0, 0, Math.PI * 2);
       ctx.stroke();
     }
-    ctx.restore();
   }
 
   // Thruster Flame
   const flicker = 0.86 + Math.sin(time * 42) * 0.18;
-  const flameLen = (20 + plumeScale * 14) * flicker;
+  const flameLen = Math.max(8, (20 + Math.min(3.5, plumeScale) * 14) * flicker);
   const flameGrad = ctx.createLinearGradient(-18, 0, -18 - flameLen, 0);
   flameGrad.addColorStop(0, '#FFFFFF');
   flameGrad.addColorStop(0.35, accent);
@@ -1770,6 +1777,21 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     let lastTime = performance.now();
     let telemetryAccum = 0;
 
+    let cachedSquadKey = '';
+    let cachedSquadVal: ReturnType<typeof computeSquadSnapshot> | null = null;
+    const getCachedSquad = (patternId: UpgradePatternId, effectiveCorrect: number) => {
+      const key = `${patternId}:${effectiveCorrect}`;
+      if (key !== cachedSquadKey || !cachedSquadVal) {
+        cachedSquadKey = key;
+        cachedSquadVal = computeSquadSnapshot(patternId, effectiveCorrect);
+      }
+      return cachedSquadVal;
+    };
+
+    let cachedBgKey = '';
+    let cachedSkyGrad: CanvasGradient | null = null;
+    let cachedHGlowGrad: CanvasGradient | null = null;
+
     const pushParticle = (pt: Particle) => {
       const arr = simRef.current.particles;
       if (arr.length < MAX_PARTICLES) {
@@ -1778,6 +1800,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     };
 
     const spawnExplosion = (x: number, y: number, color: string, count: number, ringSize = 14, heavy = false) => {
+      const arr = simRef.current.particles;
+      const room = Math.max(0, MAX_PARTICLES - arr.length);
+      if (room <= 0 && !heavy) return;
       pushParticle({
         x,
         y,
@@ -1804,7 +1829,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           grow: 340,
         });
       }
-      for (let i = 0; i < count; i++) {
+      const pressureScale = arr.length > MAX_PARTICLES * 0.65 ? 0.45 : arr.length > MAX_PARTICLES * 0.4 ? 0.72 : 1;
+      const effectiveCount = Math.min(room, Math.max(heavy ? 6 : 2, Math.round(count * pressureScale)));
+      for (let i = 0; i < effectiveCount; i++) {
         const ang = Math.random() * Math.PI * 2;
         const spd = (heavy ? 85 : 60) + Math.random() * (heavy ? 280 : 210);
         const isShard = heavy && i % 3 === 0;
@@ -1826,8 +1853,24 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
 
     const addPlayerBullet = (b: PlayerBullet) => {
       const arr = simRef.current.playerBullets;
+      const isSignature = b.kind === 'cross' || b.kind === 'laser' || b.kind === 'ripple';
       if (arr.length >= MAX_PLAYER_BULLETS) {
-        arr.shift();
+        // Evict oldest low-priority filler bullet first so signature beams stay unbroken
+        let dropIdx = -1;
+        for (let i = 0; i < arr.length; i++) {
+          const k = arr[i].kind;
+          if (k !== 'cross' && k !== 'laser' && k !== 'ripple') {
+            dropIdx = i;
+            break;
+          }
+        }
+        if (dropIdx >= 0) {
+          arr.splice(dropIdx, 1);
+        } else if (isSignature) {
+          arr.shift();
+        } else {
+          return;
+        }
       }
       arr.push(b);
     };
@@ -2283,13 +2326,16 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       const spdMult = loadout.globalSpeedMult;
       const playFx = unit.slotIndex === 0 && !isDemoMode;
 
-      // 1. Normal forward plasma
+      // 1. Normal forward plasma (consolidates barrel count under heavy load without losing DPS)
       if (loadout.normalEnabled) {
         unit.timers.normal -= dt;
         if (unit.timers.normal <= 0) {
-          unit.timers.normal = 1 / (loadout.normalRate * Math.min(1.8, spdMult));
+          const denseLoad = s.playerBullets.length >= 132;
+          unit.timers.normal = (denseLoad ? 1.25 : 1) / (loadout.normalRate * Math.min(1.8, spdMult));
           const col = shiftColorForEnergy('#22D3EE', loadout.energyShift);
-          const n = loadout.normalBarrels;
+          const rawN = loadout.normalBarrels;
+          const n = denseLoad && rawN > 2 ? 2 : rawN;
+          const dmgConsolidate = (rawN / n) * (denseLoad ? 1.25 : 1);
           const gap = 10 * scale;
           for (let i = 0; i < n; i++) {
             const offY = (i - (n - 1) / 2) * gap;
@@ -2300,7 +2346,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               vy: 0,
               originY: unit.y + offY,
               radius: loadout.normalSize * scale,
-              damage: loadout.normalDamage * dmgMult,
+              damage: loadout.normalDamage * dmgMult * dmgConsolidate,
               color: col,
               kind: 'normal',
               age: 0,
@@ -2441,40 +2487,39 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         }
       }
 
-      // 5. Cross sine laser
+      // 5. Cross sine laser (always a crisp, clean 1-pair / 2-strand double-helix!)
       if (loadout.crossPairs > 0) {
         unit.timers.cross -= dt;
         if (unit.timers.cross <= 0) {
           unit.timers.cross = 1 / loadout.crossRate;
           const col = shiftColorForEnergy('#A78BFA', loadout.energyShift);
-          const pairs = loadout.crossPairs;
-          for (let pIdx = 0; pIdx < pairs; pIdx++) {
-            const signs = loadout.crossSingleMode ? [1] : [1, -1];
-            for (const sg of signs) {
-              addPlayerBullet({
-                x: unit.x + 22 * scale,
-                y: unit.y,
-                vx: loadout.crossSpeed * spdMult,
-                vy: 0,
-                originY: unit.y,
-                radius: Math.max(4, loadout.crossWidth * 1.15) * scale,
-                damage: loadout.crossDamage * dmgMult,
-                color: col,
-                kind: 'cross',
-                age: 0,
-                maxAge: 2.8,
-                pierce: 4,
-                hitIds: new Set(),
-                crossAmp: (loadout.crossAmp + pIdx * 16) * scale,
-                crossSign: sg,
-                beamWidth: loadout.crossWidth * scale,
-                phase: pIdx * 1.1,
-                crossTailSec:
-                  loadout.crossPairs >= 2 || loadout.crossWidth >= 6.5
-                    ? Math.min(0.46, Math.max(0.32, (1 / Math.max(1.2, loadout.crossRate)) * 1.25))
-                    : 0.25,
-              });
-            }
+          const signs = loadout.crossSingleMode ? [1] : [1, -1];
+          const pairDmgScale = loadout.crossPairs > 1 ? loadout.crossPairs : 1;
+          const tailSec =
+            loadout.crossWidth >= 6.5
+              ? Math.min(0.42, Math.max(0.32, (1 / Math.max(1.2, loadout.crossRate)) * 1.18))
+              : 0.25;
+          for (const sg of signs) {
+            addPlayerBullet({
+              x: unit.x + 22 * scale,
+              y: unit.y,
+              vx: loadout.crossSpeed * spdMult,
+              vy: 0,
+              originY: unit.y,
+              radius: Math.max(4, loadout.crossWidth * 1.15) * scale,
+              damage: loadout.crossDamage * dmgMult * pairDmgScale,
+              color: col,
+              kind: 'cross',
+              age: 0,
+              maxAge: 2.7,
+              pierce: 4,
+              hitIds: new Set(),
+              crossAmp: loadout.crossAmp * scale,
+              crossSign: sg,
+              beamWidth: loadout.crossWidth * scale,
+              phase: 0,
+              crossTailSec: tailSec,
+            });
           }
         }
       }
@@ -2633,11 +2678,13 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         }
       }
 
-      // 10. Escort drones
+      // 10. Escort drones (consolidates visual shot count under heavy load without losing DPS)
       if (loadout.droneCount > 0) {
         unit.timers.drone -= dt;
         if (unit.timers.drone <= 0) {
-          unit.timers.drone = 1 / loadout.droneFireRate;
+          const denseLoad = s.playerBullets.length >= 132;
+          unit.timers.drone = (denseLoad ? 1.25 : 1) / loadout.droneFireRate;
+          const dmgConsolidate = denseLoad ? 1.25 : 1;
           const col = shiftColorForEnergy('#67E8F9', loadout.energyShift);
           for (let i = 0; i < loadout.droneCount; i++) {
             const dp = unit.dronePos[i] ?? {x: unit.x - 36, y: unit.y};
@@ -2649,7 +2696,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                 vy: 0,
                 originY: dp.y,
                 radius: 4.5 * scale,
-                damage: loadout.droneDamage * 1.4 * dmgMult,
+                damage: loadout.droneDamage * 1.4 * dmgMult * dmgConsolidate,
                 color: loadout.laserColor || col,
                 kind: 'laser',
                 age: 0,
@@ -2667,7 +2714,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                 vy: 0,
                 originY: dp.y,
                 radius: loadout.droneBulletSize * scale,
-                damage: loadout.droneDamage * dmgMult,
+                damage: loadout.droneDamage * dmgMult * dmgConsolidate,
                 color: col,
                 kind: 'drone',
                 age: 0,
@@ -2708,7 +2755,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
 
       const course = COURSES[p.courseId];
       const effectiveCorrect = p.isDemo ? p.demoLevel : p.totalCorrect;
-      const squad = computeSquadSnapshot(p.patternId, effectiveCorrect);
+      const squad = getCachedSquad(p.patternId, effectiveCorrect);
 
       s.time += dt;
       s.bgOffset += course.scrollSpeed * dt;
@@ -3148,6 +3195,16 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         }
       }
 
+      // Pre-scan once per tick so bullet-vs-bullet interception is skipped when no enemy missiles exist
+      let hasEnemyMissiles = false;
+      for (let j = 0; j < s.enemyBullets.length; j++) {
+        const eb = s.enemyBullets[j];
+        if (!eb.isPiercing && eb.kind === 'missile') {
+          hasEnemyMissiles = true;
+          break;
+        }
+      }
+
       // Update player bullets
       for (let i = s.playerBullets.length - 1; i >= 0; i--) {
         const b = s.playerBullets[i];
@@ -3184,14 +3241,14 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           }
           b.x += b.vx * dt;
           b.y += b.vy * dt;
-          if (Math.random() < 0.4) {
+          if (s.particles.length < MAX_PARTICLES * 0.7 && Math.random() < 0.22) {
             pushParticle({
               x: b.x - 6,
               y: b.y,
               vx: -40,
               vy: (Math.random() - 0.5) * 18,
-              life: 0.18,
-              maxLife: 0.18,
+              life: 0.16,
+              maxLife: 0.16,
               size: 2.2,
               color: '#FDE68A',
             });
@@ -3212,8 +3269,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         const rightExit = b.kind === 'cross' ? BATTLE_W + 120 + Math.abs(b.vx) * (b.crossTailSec ?? 0.28) : BATTLE_W + 120;
         let remove = b.age >= b.maxAge || b.x > rightExit || b.x < -120 || b.y < -120 || b.y > BATTLE_H + 120;
 
-        // Intercept destructible enemy bullets! (Satisfying bullet-clearing!)
-        if (!remove) {
+        // Intercept destructible enemy bullets! (Skipped completely when no enemy missiles exist)
+        if (!remove && hasEnemyMissiles) {
           for (let j = s.enemyBullets.length - 1; j >= 0; j--) {
             const eb = s.enemyBullets[j];
             // Enemy attacks are basically piercing bullets: only homing missiles can be shot down
@@ -3330,16 +3387,18 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                   }
                 }
               } else {
-                pushParticle({
-                  x: en.x - 6,
-                  y: en.y + (Math.random() - 0.5) * 16,
-                  vx: -90 - Math.random() * 80,
-                  vy: (Math.random() - 0.5) * 110,
-                  life: 0.14,
-                  maxLife: 0.14,
-                  size: 2.4,
-                  color: b.color,
-                });
+                if (s.particles.length < MAX_PARTICLES * 0.65) {
+                  pushParticle({
+                    x: en.x - 6,
+                    y: en.y + (Math.random() - 0.5) * 16,
+                    vx: -90 - Math.random() * 80,
+                    vy: (Math.random() - 0.5) * 110,
+                    life: 0.13,
+                    maxLife: 0.13,
+                    size: 2.3,
+                    color: b.color,
+                  });
+                }
                 if (en.hp <= 0) {
                   destroyEnemyAt(j);
                 }
@@ -4205,7 +4264,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       const p = propsRef.current;
       const course = COURSES[p.courseId];
       const effectiveCorrect = p.isDemo ? p.demoLevel : p.totalCorrect;
-      const squad = computeSquadSnapshot(p.patternId, effectiveCorrect);
+      const squad = getCachedSquad(p.patternId, effectiveCorrect);
 
       // Sync backing buffer cleanly to full CSS viewport size with capped DPR for crisp full-bleed graphics
       const rect = canvas.getBoundingClientRect();
@@ -4222,11 +4281,19 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 1. Full-bleed edge-to-edge sky gradient
-      const sky = ctx.createLinearGradient(0, 0, 0, cssH);
-      sky.addColorStop(0, course.skyTop);
-      sky.addColorStop(1, course.skyBottom);
-      ctx.fillStyle = sky;
+      // 1. Full-bleed edge-to-edge sky gradient (cached per course/viewport height)
+      const glowH = Math.min(cssH * 0.42, 280);
+      const bgKey = `${p.courseId}:${cssH}`;
+      if (bgKey !== cachedBgKey || !cachedSkyGrad || !cachedHGlowGrad) {
+        cachedBgKey = bgKey;
+        cachedSkyGrad = ctx.createLinearGradient(0, 0, 0, cssH);
+        cachedSkyGrad.addColorStop(0, course.skyTop);
+        cachedSkyGrad.addColorStop(1, course.skyBottom);
+        cachedHGlowGrad = ctx.createLinearGradient(0, cssH - glowH, 0, cssH);
+        cachedHGlowGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        cachedHGlowGrad.addColorStop(1, `${course.horizonColor}3A`);
+      }
+      ctx.fillStyle = cachedSkyGrad;
       ctx.fillRect(0, 0, cssW, cssH);
 
       // 2. Full-bleed stars mapped seamlessly across the whole viewport
@@ -4236,11 +4303,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       }
 
       // 3. Full-bleed horizon glow anchored to viewport bottom
-      const glowH = Math.min(cssH * 0.42, 280);
-      const hGlow = ctx.createLinearGradient(0, cssH - glowH, 0, cssH);
-      hGlow.addColorStop(0, 'rgba(0,0,0,0)');
-      hGlow.addColorStop(1, `${course.horizonColor}3A`);
-      ctx.fillStyle = hGlow;
+      ctx.fillStyle = cachedHGlowGrad;
       ctx.fillRect(0, cssH - glowH, cssW, glowH);
 
       // 4. Full-bleed parallax skyline anchored cleanly to bottom edge
@@ -4379,9 +4442,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         ctx.translate((Math.random() - 0.5) * amt * 2, (Math.random() - 0.5) * amt * 2);
       }
 
-      // Player bullets
+      // Player bullets (adaptive detail trims subtle filler trails under heavy late-game load)
       const bulletAlpha = p.settings.transparentBullets ? 0.56 : 1;
-      ctx.save();
+      const highBulletLoad = s.playerBullets.length > 125;
       ctx.globalAlpha = bulletAlpha;
       for (const b of s.playerBullets) {
         const by = mapY(b.y);
@@ -4401,11 +4464,13 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           ctx.beginPath();
           ctx.ellipse(b.x, by, rr * 0.45, rr, 0, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-          ctx.lineWidth = 1.4 * entityScale;
-          ctx.beginPath();
-          ctx.ellipse(b.x, by, rr * 0.4, rr * 0.9, 0, -1.1, 1.1);
-          ctx.stroke();
+          if (!highBulletLoad || rr >= 22 * entityScale) {
+            ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+            ctx.lineWidth = 1.4 * entityScale;
+            ctx.beginPath();
+            ctx.ellipse(b.x, by, rr * 0.4, rr * 0.9, 0, -1.1, 1.1);
+            ctx.stroke();
+          }
         } else if (b.kind === 'cross') {
           const amp = b.crossAmp ?? 24;
           const sg = b.crossSign ?? 1;
@@ -4413,7 +4478,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           const bw = (b.beamWidth ?? 4) * entityScale;
           const tailSec = b.crossTailSec ?? (bw >= 6.5 * entityScale ? 0.35 : 0.25);
           const maxBack = Math.min(tailSec, b.age);
-          const segments = Math.max(2, Math.round((maxBack / 0.25) * 15));
+          const segments = Math.max(4, Math.round((maxBack / 0.25) * (highBulletLoad ? 8 : 11)));
           const dtStep = maxBack / segments;
           const drawWavePath = () => {
             ctx.beginPath();
@@ -4429,25 +4494,49 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           };
           ctx.lineCap = 'round';
           ctx.lineJoin = 'round';
-          // Outer soft energy glow
-          ctx.save();
-          ctx.globalAlpha = bulletAlpha * (tailSec > 0.3 ? 0.4 : 0.3);
+          // Outer soft energy halo
+          ctx.globalAlpha = bulletAlpha * (tailSec > 0.3 ? 0.42 : 0.3);
           ctx.strokeStyle = b.color;
-          ctx.lineWidth = Math.max(10 * entityScale, bw * 2.35);
+          ctx.lineWidth = Math.max(10 * entityScale, bw * 2.45);
           drawWavePath();
-          ctx.restore();
-          // Bright colored inner ribbon
+          // Crisp colored ribbon body
+          ctx.globalAlpha = bulletAlpha;
           ctx.strokeStyle = b.color;
-          ctx.lineWidth = Math.max(4.5 * entityScale, bw * 1.12);
+          ctx.lineWidth = Math.max(4.6 * entityScale, bw * 1.15);
           drawWavePath();
-          // Crisp pure-white plasma core
+          // Razor-white plasma core
           ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = Math.max(2.0 * entityScale, bw * 0.46);
+          ctx.lineWidth = Math.max(2.0 * entityScale, bw * 0.48);
           drawWavePath();
+          // Glowing crossing-node flare diamonds along the centerline (drawn once on +1 strand)
+          if (sg === 1 && bw >= 5.2 * entityScale && maxBack > 0.02) {
+            const firstK = Math.ceil(((b.age - maxBack) * 13 + phase) / Math.PI);
+            const lastK = Math.floor((b.age * 13 + phase) / Math.PI);
+            const cy = mapY(b.originY);
+            const flareR = Math.min(11 * entityScale, bw * 0.95);
+            for (let k = firstK; k <= lastK; k++) {
+              const tCross = (k * Math.PI - phase) / 13;
+              const tBack = b.age - tCross;
+              if (tBack < 0 || tBack > maxBack) continue;
+              const nx = b.x - b.vx * tBack;
+              ctx.fillStyle = b.color;
+              ctx.beginPath();
+              ctx.moveTo(nx, cy - flareR * 1.2);
+              ctx.lineTo(nx + flareR * 0.72, cy);
+              ctx.lineTo(nx, cy + flareR * 1.2);
+              ctx.lineTo(nx - flareR * 0.72, cy);
+              ctx.closePath();
+              ctx.fill();
+              ctx.fillStyle = '#FFFFFF';
+              ctx.beginPath();
+              ctx.arc(nx, cy, Math.max(2.2 * entityScale, flareR * 0.42), 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
           // Glowing head orb
           ctx.fillStyle = '#FFFFFF';
           ctx.beginPath();
-          ctx.arc(b.x, by, Math.max(3.2 * entityScale, bw * 0.56), 0, Math.PI * 2);
+          ctx.arc(b.x, by, Math.max(3.4 * entityScale, bw * 0.58), 0, Math.PI * 2);
           ctx.fill();
         } else if (b.kind === 'missile') {
           const ang = Math.atan2(b.vy * ySpread, b.vx);
@@ -4467,7 +4556,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           ctx.restore();
         } else {
           const br = b.radius * entityScale;
-          if (b.trail) {
+          if (b.trail && !highBulletLoad) {
             ctx.fillStyle = `${b.color}44`;
             ctx.fillRect(b.x - br * 4.5, by - br * 0.55, br * 4.5, br * 1.1);
           }
@@ -4475,13 +4564,15 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           ctx.beginPath();
           ctx.ellipse(b.x, by, br * 1.75, br * 0.88, 0, 0, Math.PI * 2);
           ctx.fill();
-          ctx.fillStyle = '#FFFFFF';
-          ctx.beginPath();
-          ctx.ellipse(b.x + 1, by, br * 0.9, br * 0.45, 0, 0, Math.PI * 2);
-          ctx.fill();
+          if (!highBulletLoad || br >= 3.8 * entityScale) {
+            ctx.fillStyle = '#FFFFFF';
+            ctx.beginPath();
+            ctx.ellipse(b.x + 1, by, br * 0.9, br * 0.45, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
       }
-      ctx.restore();
+      ctx.globalAlpha = 1;
 
       // Enemies (14 distinct animated silhouettes!)
       for (const en of s.enemies) {
@@ -4580,6 +4671,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               uState.loadout.plumeScale,
               s.time,
               u.pulseTimer > 0.68,
+              i > 0,
             );
           }
           ctx.restore();
@@ -4612,7 +4704,6 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           ctx.fill();
           ctx.restore();
         } else if (eb.kind === 'ring') {
-          ctx.save();
           ctx.strokeStyle = eb.color;
           ctx.lineWidth = 3.2 * entityScale;
           ctx.beginPath();
@@ -4623,7 +4714,6 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           ctx.beginPath();
           ctx.ellipse(eb.x, ey, er * 0.35, er * 0.85, 0, 0, Math.PI * 2);
           ctx.stroke();
-          ctx.restore();
         } else {
           ctx.fillStyle = eb.isPiercing ? 'rgba(251,113,133,0.42)' : `${eb.color}55`;
           ctx.beginPath();
@@ -4647,34 +4737,38 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         }
       }
 
-      // Particles (rings, sparks, & spinning hull debris shards)
+      // Particles (batched without per-particle save/restore for smooth mobile frame rates)
       for (const pt of s.particles) {
-        const a = Math.max(0, pt.life / pt.maxLife);
+        const a = Math.max(0, pt.life / Math.max(0.001, pt.maxLife));
         const py = mapY(pt.y);
         const ps = pt.size * entityScale;
-        ctx.save();
         ctx.globalAlpha = a;
         if (pt.ring) {
           ctx.strokeStyle = pt.color;
           ctx.lineWidth = (3 * a + 1) * entityScale;
           ctx.beginPath();
-          ctx.arc(pt.x, py, ps, 0, Math.PI * 2);
+          ctx.arc(pt.x, py, Math.max(0.5, ps), 0, Math.PI * 2);
           ctx.stroke();
         } else if (pt.shard) {
+          ctx.save();
           ctx.translate(pt.x, py);
           ctx.rotate(pt.rot ?? 0);
           ctx.fillStyle = pt.color;
           ctx.fillRect(-ps, -ps * 0.3, ps * 2, ps * 0.6);
+          ctx.restore();
         } else {
           ctx.fillStyle = pt.color;
           ctx.beginPath();
-          ctx.arc(pt.x, py, ps, 0, Math.PI * 2);
+          ctx.arc(pt.x, py, Math.max(0.5, ps), 0, Math.PI * 2);
           ctx.fill();
         }
-        ctx.restore();
       }
+      ctx.globalAlpha = 1;
 
-      // Callouts
+      // Callouts (trimmed to MAX_CALLOUTS so late-game events never pile up text draws)
+      if (s.callouts.length > MAX_CALLOUTS) {
+        s.callouts.splice(0, s.callouts.length - MAX_CALLOUTS);
+      }
       for (const c of s.callouts) {
         const a = Math.min(1, (c.life / c.maxLife) * 1.5);
         const cy = mapY(c.y);

@@ -285,12 +285,12 @@ const TYPE_A_STEPS: EvolutionStepDef[] = [
   {shortTag: 'CROSS AMP+ & BURST', label: 'クロス大振幅 & ミサイル大爆風', apply: (l) => { l.crossAmp += 18; l.crossRate += 0.7; l.missileBurst += 18; l.missileDamage += 10; }},
   {shortTag: 'ORBIT +1', label: '迎撃オービット 3基目 & 範囲拡大', apply: (l) => { l.orbitCount = 3; l.orbitRadius += 12; l.orbitSize += 1.5; }},
   {shortTag: 'MISSILE x6!', label: 'ミサイル上下 3連装(計6発!)', apply: (l) => { l.missileBottom = 3; l.missileTop = 3; l.missileRate += 0.45; }},
-  {shortTag: 'CROSS x2!', label: 'クロスレーザー 二重交差(4本!)', apply: (l) => { l.crossPairs = 2; l.crossWidth += 2.0; }},
+  {shortTag: 'CROSS HIGH!', label: 'クロスレーザー 高出力化 & 大振幅', apply: (l) => { l.crossPairs = 1; l.crossSingleMode = false; l.crossWidth += 2.2; l.crossAmp += 10; l.crossDamage *= 1.85; }},
   {shortTag: 'NORMAL x3 & BRIGHT', label: '主砲 3連貫通 & 高輝度エネルギー', apply: (l) => { l.normalBarrels = 3; l.normalPierce = 1; l.energyShift = 'bright'; l.accentColor = '#FDE047'; }},
   {shortTag: 'DRONE +1 & SYNC', label: 'ドローン 2基目 & ミサイル同期射撃!', apply: (l) => { l.droneCount = 2; l.droneMissileSync = true; }},
   {shortTag: 'ORBIT +1', label: '迎撃オービット 4基目 & 連射UP', apply: (l) => { l.orbitCount = 4; l.orbitFireRate += 0.65; l.auraLevel = 2; }},
   {shortTag: 'MISSILE x8!', label: 'ミサイル上下 4連装(計8発!)', apply: (l) => { l.missileBottom = 4; l.missileTop = 4; l.missileSpeed += 140; }},
-  {shortTag: 'CROSS MEGA', label: 'クロス極太 & 超高速連射', apply: (l) => { l.crossWidth += 2.8; l.crossSpeed += 220; l.crossRate += 0.7; }},
+  {shortTag: 'CROSS MEGA', label: 'クロス極太 & 超高速連射', apply: (l) => { l.crossWidth += 2.6; l.crossSpeed += 220; l.crossRate += 0.7; l.crossDamage *= 1.2; }},
   {shortTag: 'DRONE +1 & NORM x4', label: 'ドローン 3基目 & 主砲4連化', apply: (l) => { l.droneCount = 3; l.normalBarrels = 4; l.normalRate += 1.0; }},
   {shortTag: 'ORBIT x6 GOLD', label: 'オービット6基完成 & 黄金プラズマ!', apply: (l) => { l.orbitCount = 6; l.orbitSpinSpeed += 1.4; l.energyShift = 'gold'; l.accentColor = '#FACC15'; l.auraLevel = 3; }},
   {shortTag: 'DRONE x4 RAPID', label: 'ドローン4基完成 & 超高速連射', apply: (l) => { l.droneCount = 4; l.droneFireRate += 1.3; l.droneBulletSize += 2.0; }},
@@ -374,7 +374,7 @@ const TYPE_D_STEPS: EvolutionStepDef[] = [
   {shortTag: 'BACK OVER', label: '後方5-Way 巨大弾 & 超高速化', apply: (l) => { l.backSize += 3.0; l.backSpeed += 240; l.backDamage += 14; }},
   {shortTag: 'GOLD CRIMSON!', label: '黄金紅蓮ビーム覚醒!', apply: (l) => { l.energyShift = 'gold'; l.laserColor = '#F59E0B'; l.accentColor = '#FDE047'; l.auraLevel = 3; }},
   {shortTag: 'DRONE x4 RAPID', label: '支援ドローン4基完成 & 高速連射', apply: (l) => { l.droneCount = 4; l.droneFireRate += 1.2; }},
-  {shortTag: 'NORMAL x4 & CROSS2', label: '主砲4連 & クロス二重交差', apply: (l) => { l.normalBarrels = 4; l.crossPairs = 2; }},
+  {shortTag: 'NORMAL x4 & CROSS+', label: '主砲4連 & クロス高出力化', apply: (l) => { l.normalBarrels = 4; l.crossPairs = 1; l.crossSingleMode = false; l.crossWidth += 2.2; l.crossDamage *= 1.8; }},
   {shortTag: 'GIGA LASER!', label: 'ギガレーザー超極太化', apply: (l) => { l.laserWidth += 7.0; l.laserLen += 90; l.laserDamage += 30; }},
   {shortTag: 'TYPE-D MAX!', label: 'TYPE-D 最終覚醒完了!', apply: (l) => { l.auraLevel = 4; l.plumeScale += 0.45; l.globalDamageMult *= 1.5; l.globalSpeedMult *= 1.22; l.energyShift = 'prism'; l.laserColor = '#F43F5E'; l.accentColor = '#FB7185'; }},
 ];
@@ -518,8 +518,12 @@ export function computeSquadSnapshot(
       const nextPat = order[nextSlot];
       nextUpgradeTag = `OPT-${nextSlot} JOIN!`;
       nextUpgradeLabel = `僚機 ${PATTERN_META[nextPat].name}（${PATTERN_META[nextPat].role}）追加`;
+    } else if (nextCorrect >= SQUAD_MAX_CORRECT) {
+      const pal = LOOP_PALETTES[0];
+      nextUpgradeTag = 'LOOP 1!';
+      nextUpgradeLabel = `全機 OVERDRIVE ${pal.name} 進化`;
     } else {
-      const unitSlot = Math.floor(nextCorrect / MAX_UNIT_LEVEL);
+      const unitSlot = Math.max(0, Math.min(MAX_SQUAD_UNITS - 1, Math.floor(nextCorrect / MAX_UNIT_LEVEL)));
       const pat = order[unitSlot];
       const stepIdx = (nextCorrect % MAX_UNIT_LEVEL) - 1;
       const step = EVOLUTION_STEPS[pat][Math.max(0, Math.min(MAX_UNIT_LEVEL - 2, stepIdx))];
@@ -601,7 +605,7 @@ export function describeAchievedUpgrade(
     };
   }
 
-  const slot = Math.floor(newTotalCorrect / MAX_UNIT_LEVEL);
+  const slot = Math.max(0, Math.min(MAX_SQUAD_UNITS - 1, Math.floor(newTotalCorrect / MAX_UNIT_LEVEL)));
   const pat = order[slot];
   const stepIdx = (newTotalCorrect % MAX_UNIT_LEVEL) - 1;
   const clampedStepIdx = Math.max(0, Math.min(MAX_UNIT_LEVEL - 2, stepIdx));

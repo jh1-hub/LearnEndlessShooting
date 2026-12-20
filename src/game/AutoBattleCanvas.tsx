@@ -169,6 +169,8 @@ interface Boss {
   spiralAngle: number;
   chargeTimer: number;
   beamTimer: number;
+  bobPhase: number;
+  bobSpeed: number;
 }
 
 interface Particle {
@@ -225,7 +227,7 @@ interface UnitRuntime {
 
 const MAX_PLAYER_BULLETS = 320;
 const MAX_ENEMY_BULLETS = 120;
-const MAX_ENEMIES = 32;
+const MAX_ENEMIES = 20;
 const MAX_PARTICLES = 240;
 const PLAYER_HIT_RADIUS = 32;
 
@@ -237,28 +239,28 @@ function getThreatTier(effectiveCorrect: number): number {
   return 0;
 }
 
-function getMaxLiveEnemies(effectiveCorrect: number): number {
-  if (effectiveCorrect < 3) return 3;
-  if (effectiveCorrect < 6) return 4;
-  if (effectiveCorrect < 10) return 6;
-  if (effectiveCorrect < 15) return 8;
-  if (effectiveCorrect < 23) return 11;
-  if (effectiveCorrect < 35) return 15;
-  if (effectiveCorrect < 55) return 20;
-  if (effectiveCorrect < 80) return 26;
-  return MAX_ENEMIES;
+interface EnemyBand {
+  min: number;
+  ideal: number;
+  max: number;
 }
 
-function getWaveInterval(effectiveCorrect: number): number {
-  if (effectiveCorrect < 3) return 3.35;
-  if (effectiveCorrect < 6) return 2.95;
-  if (effectiveCorrect < 10) return 2.55;
-  if (effectiveCorrect < 15) return 2.2;
-  if (effectiveCorrect < 23) return 1.85;
-  if (effectiveCorrect < 35) return 1.5;
-  if (effectiveCorrect < 55) return 1.22;
-  if (effectiveCorrect < 80) return 0.96;
-  return 0.78;
+function getEnemyBand(effectiveCorrect: number): EnemyBand {
+  if (effectiveCorrect < 4) return {min: 1, ideal: 2.5, max: 5};
+  if (effectiveCorrect < 9) return {min: 2, ideal: 4.0, max: 7};
+  if (effectiveCorrect < 18) return {min: 3, ideal: 5.5, max: 9};
+  if (effectiveCorrect < 35) return {min: 4, ideal: 7.5, max: 12};
+  if (effectiveCorrect < 65) return {min: 5, ideal: 9.0, max: 15};
+  return {min: 6, ideal: 10.5, max: 17};
+}
+
+function getBaseWaveInterval(effectiveCorrect: number): number {
+  if (effectiveCorrect < 4) return 2.9;
+  if (effectiveCorrect < 9) return 2.4;
+  if (effectiveCorrect < 18) return 1.95;
+  if (effectiveCorrect < 35) return 1.55;
+  if (effectiveCorrect < 65) return 1.25;
+  return 1.02;
 }
 
 function makeUnitRuntime(slotIndex: number, startX: number, startY: number, isWarp = false): UnitRuntime {
@@ -489,6 +491,70 @@ function drawBossShape(
   ctx.save();
   ctx.translate(boss.x, boss.y);
   const flash = boss.flashTimer > 0;
+  const tier = Math.max(1, boss.tier);
+  const trimColor = tier >= 5 ? '#FDE047' : tier >= 4 ? '#FB7185' : boss.accent;
+  const enraged = boss.hp < boss.maxHp * 0.55;
+
+  // Rear thruster exhaust plumes (1 at MK-1 -> 3 at MK-2+ -> 5 wide flaring at MK-4+)
+  const plumeCount = tier >= 4 ? 5 : tier >= 2 ? 3 : 1;
+  const plumeOffsets =
+    plumeCount === 5
+      ? [-48, -24, 0, 24, 48]
+      : plumeCount === 3
+        ? [-28, 0, 28]
+        : [0];
+  for (let pIdx = 0; pIdx < plumeOffsets.length; pIdx++) {
+    const py = plumeOffsets[pIdx];
+    const isCenter = py === 0;
+    const flick = 0.85 + Math.sin(boss.age * 38 + pIdx * 1.7) * 0.18;
+    const pLen = (isCenter ? 46 : 32) * (1 + Math.min(0.65, (tier - 1) * 0.15)) * flick;
+    const pH = isCenter ? 13 : 8;
+    const fg = ctx.createLinearGradient(58, py, 58 + pLen, py);
+    fg.addColorStop(0, '#FFFFFF');
+    fg.addColorStop(0.35, trimColor);
+    fg.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.moveTo(56, py - pH);
+    ctx.lineTo(58 + pLen, py);
+    ctx.lineTo(56, py + pH);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // MK-2+ Escalating power aura behind hull
+  if (tier >= 2) {
+    const auraR = boss.radius + 18 + Math.min(28, (tier - 1) * 6) + Math.sin(boss.age * 5) * 6;
+    const g = ctx.createRadialGradient(0, 0, boss.radius * 0.35, 0, 0, auraR);
+    g.addColorStop(0, `${trimColor}${tier >= 4 ? '44' : '2E'}`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, auraR, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // MK-5+ Outer armored wing sponsons widening the dreadnought silhouette
+  if (tier >= 5) {
+    ctx.fillStyle = flash ? '#FFFFFF' : '#0F172A';
+    ctx.strokeStyle = flash ? '#FFFFFF' : trimColor;
+    ctx.lineWidth = 2.6;
+    for (const sg of [-1, 1]) {
+      ctx.beginPath();
+      ctx.moveTo(-48, sg * 62);
+      ctx.lineTo(28, sg * 86);
+      ctx.lineTo(74, sg * 76);
+      ctx.lineTo(56, sg * 48);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#FDE047';
+      ctx.fillRect(-10, sg * 70 - 3, 44, 6);
+      ctx.fillStyle = flash ? '#FFFFFF' : '#0F172A';
+    }
+  }
+
+  // Base hull chassis
   ctx.fillStyle = flash ? '#FFFFFF' : '#131A2D';
   ctx.strokeStyle = flash ? '#FFFFFF' : boss.accent;
   ctx.lineWidth = 3;
@@ -546,63 +612,160 @@ function drawBossShape(
     ctx.stroke();
   }
 
-  // Escalating aura for higher MK bosses
-  if (boss.tier >= 2) {
-    const auraR = boss.radius + 22 + Math.sin(boss.age * 5) * 6;
-    const g = ctx.createRadialGradient(0, 0, boss.radius * 0.4, 0, 0, auraR);
-    g.addColorStop(0, `${boss.accent}30`);
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(0, 0, auraR, 0, Math.PI * 2);
-    ctx.fill();
+  // MK-2+ Twin forward heavy railgun pods with glowing muzzle tips
+  if (tier >= 2) {
+    for (const sg of [-1, 1]) {
+      ctx.fillStyle = flash ? '#FFFFFF' : '#0F172A';
+      ctx.strokeStyle = flash ? '#FFFFFF' : trimColor;
+      ctx.lineWidth = 2.2;
+      ctx.fillRect(-76, sg * 32 - 7, 56, 14);
+      ctx.strokeRect(-76, sg * 32 - 7, 56, 14);
+      // Glowing rail muzzle
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(-84, sg * 32 - 3, 12, 6);
+      ctx.fillStyle = trimColor;
+      ctx.fillRect(-52, sg * 32 - 2.5, 22, 5);
+    }
   }
 
-  // Enraged rotating shield ring in lower half HP
-  if (boss.hp < boss.maxHp * 0.55) {
-    ctx.save();
-    ctx.rotate(boss.age * 1.4);
-    ctx.strokeStyle = `${boss.accent}88`;
-    ctx.lineWidth = 2.4;
-    ctx.setLineDash([18, 12]);
-    ctx.beginPath();
-    ctx.arc(0, 0, boss.radius + 18, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Twin orbiting wing sub-turrets for MK-2+ bosses
-  if (boss.tier >= 2) {
-    const subCount = Math.min(4, 2 + Math.floor(boss.tier / 3));
-    for (let sIdx = 0; sIdx < subCount; sIdx++) {
-      const ang = boss.age * 1.15 + (sIdx * Math.PI * 2) / subCount;
-      const sx = Math.cos(ang) * (boss.radius + 28);
-      const sy = Math.sin(ang) * (boss.radius + 16);
-      ctx.fillStyle = '#0F172A';
-      ctx.strokeStyle = boss.accent;
+  // MK-3+ Armored shoulder missile racks + glowing armor energy chevrons
+  if (tier >= 3) {
+    const rackGlow = 0.55 + Math.sin(boss.age * 8) * 0.45;
+    for (const sg of [-1, 1]) {
+      ctx.fillStyle = flash ? '#FFFFFF' : '#1E293B';
+      ctx.strokeStyle = '#FB923C';
       ctx.lineWidth = 2;
+      ctx.fillRect(-18, sg * 54 - 11, 52, 22);
+      ctx.strokeRect(-18, sg * 54 - 11, 52, 22);
+      for (let m = 0; m < 4; m++) {
+        ctx.fillStyle = m % 2 === 0 ? `rgba(251,146,60,${0.6 + rackGlow * 0.4})` : '#FDE047';
+        ctx.beginPath();
+        ctx.arc(-8 + m * 12, sg * 54, 4, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Diagonal hull energy chevrons
+      ctx.strokeStyle = `${trimColor}CC`;
+      ctx.lineWidth = 2.4;
       ctx.beginPath();
-      ctx.arc(sx, sy, 9, 0, Math.PI * 2);
+      ctx.moveTo(8, sg * 24);
+      ctx.lineTo(28, sg * 40);
+      ctx.moveTo(26, sg * 20);
+      ctx.lineTo(44, sg * 36);
+      ctx.stroke();
+    }
+  }
+
+  // MK-4+ Twin wingtip secondary forward plasma lances & dorsal crown crest
+  if (tier >= 4) {
+    for (const sg of [-1, 1]) {
+      ctx.fillStyle = flash ? '#FFFFFF' : '#0F172A';
+      ctx.strokeStyle = flash ? '#FFFFFF' : trimColor;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(-104, sg * 56);
+      ctx.lineTo(-32, sg * 48);
+      ctx.lineTo(-32, sg * 64);
+      ctx.closePath();
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
-      ctx.arc(sx, sy, 3.2, 0, Math.PI * 2);
+      ctx.arc(-98, sg * 56, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Glowing dorsal reactor fin
+    ctx.strokeStyle = trimColor;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.lineTo(42, -16);
+    ctx.lineTo(64, 0);
+    ctx.lineTo(42, 16);
+    ctx.closePath();
+    ctx.stroke();
+  }
+
+  // Rotating shield halo ring (dual counter-rotating rings on MK-4+ or when enraged!)
+  if (enraged || tier >= 4) {
+    ctx.save();
+    ctx.rotate(boss.age * 1.35);
+    ctx.strokeStyle = `${boss.accent}88`;
+    ctx.lineWidth = 2.4;
+    ctx.setLineDash([18, 12]);
+    ctx.beginPath();
+    ctx.arc(0, 0, boss.radius + 16, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  if (tier >= 4 || (tier >= 3 && enraged)) {
+    ctx.save();
+    ctx.rotate(-boss.age * 1.85);
+    ctx.strokeStyle = `${trimColor}AA`;
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([12, 16]);
+    ctx.beginPath();
+    ctx.arc(0, 0, boss.radius + 32, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Orbiting wing sub-turret satellites (2 at MK-2, 3 at MK-3, 4 at MK-4, up to 6 at MK-5+)
+  if (tier >= 2) {
+    const subCount = tier >= 5 ? 6 : tier >= 4 ? 4 : tier >= 3 ? 3 : 2;
+    const rx = boss.radius + 30 + (tier >= 5 ? 12 : 0);
+    const ry = boss.radius + 18 + (tier >= 5 ? 10 : 0);
+    for (let sIdx = 0; sIdx < subCount; sIdx++) {
+      const ang = boss.age * 1.05 + (sIdx * Math.PI * 2) / subCount;
+      const sx = Math.cos(ang) * rx;
+      const sy = Math.sin(ang) * ry;
+      // Energy tether connecting satellites to main core on MK-3+
+      if (tier >= 3) {
+        ctx.strokeStyle = `${trimColor}44`;
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-18, 0);
+        ctx.lineTo(sx, sy);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#0F172A';
+      ctx.strokeStyle = trimColor;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, tier >= 5 ? 11 : 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Forward mini-barrel on armed satellites
+      if (tier >= 3) {
+        ctx.fillStyle = trimColor;
+        ctx.fillRect(sx - 16, sy - 2.5, 10, 5);
+      }
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(sx, sy, 3.4, 0, Math.PI * 2);
       ctx.fill();
     }
   }
 
-  // Hyper Beam charge telegraph & massive plasma cannon!
+  // Hyper Beam charge telegraph & massive plasma cannon (+ twin wing beams on MK-4+!)
   if (boss.chargeTimer > 0) {
     const ratio = 1 - Math.min(1, boss.chargeTimer / 1.0);
     ctx.save();
-    ctx.strokeStyle = `rgba(251,113,133,${0.25 + ratio * 0.65})`;
+    ctx.strokeStyle = `rgba(251,113,133,${0.28 + ratio * 0.65})`;
     ctx.lineWidth = 2 + ratio * 5;
     ctx.setLineDash([16, 10]);
     ctx.beginPath();
     ctx.moveTo(-54, 0);
     ctx.lineTo(-1250, 0);
     ctx.stroke();
+    if (tier >= 4) {
+      ctx.lineWidth = 1.4 + ratio * 2.6;
+      for (const sg of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(-98, sg * 56);
+        ctx.lineTo(-1250, sg * 56);
+        ctx.stroke();
+      }
+    }
     ctx.setLineDash([]);
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
@@ -621,15 +784,34 @@ function drawBossShape(
     ctx.beginPath();
     ctx.arc(-54, 0, pulseW * 0.9, 0, Math.PI * 2);
     ctx.fill();
+
+    if (tier >= 4) {
+      const sideW = 8 + Math.sin(boss.age * 52) * 2.5;
+      for (const sg of [-1, 1]) {
+        ctx.fillStyle = `${trimColor}44`;
+        ctx.fillRect(-1300, sg * 56 - sideW * 1.8, 1205, sideW * 3.6);
+        ctx.fillStyle = trimColor;
+        ctx.fillRect(-1300, sg * 56 - sideW * 0.9, 1205, sideW * 1.8);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(-1300, sg * 56 - sideW * 0.38, 1205, sideW * 0.76);
+      }
+    }
     ctx.restore();
   }
 
-  // Pulsing core
+  // Pulsing core (+ golden omega crown ring on MK-5+)
   const pulse = 1 + Math.sin(boss.age * 7) * 0.14;
   ctx.fillStyle = flash ? '#FFFFFF' : boss.accent;
   ctx.beginPath();
   ctx.arc(-18, 0, 17 * pulse, 0, Math.PI * 2);
   ctx.fill();
+  if (tier >= 5) {
+    ctx.strokeStyle = '#FDE047';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(-18, 0, 24 * pulse, 0, Math.PI * 2);
+    ctx.stroke();
+  }
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
   ctx.arc(-18, 0, 7 * pulse, 0, Math.PI * 2);
@@ -1236,6 +1418,18 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     spawnTimer: 0.4,
     waveIndex: 0,
     lastBossCorrect: 0,
+    bossCount: 0,
+    bossCooldownTimer: 26,
+    pendingBossSpawn: false,
+    directorTimer: 0,
+    directorHpMult: 1.0,
+    directorSpawnMult: 1.0,
+    directorDamageMult: 1.0,
+    damageWindowAccum: 0,
+    damageWindowTimer: 0,
+    measuredDps: 0,
+    measuredDpsConf: 0,
+    killTimestamps: [] as number[],
     shakeTimer: 0,
     shakeIntensity: 0,
     redFlashTimer: 0,
@@ -1286,6 +1480,18 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     s.spawnTimer = 1.9;
     s.waveIndex = 0;
     s.lastBossCorrect = 0;
+    s.bossCount = 0;
+    s.bossCooldownTimer = 26;
+    s.pendingBossSpawn = false;
+    s.directorTimer = 0;
+    s.directorHpMult = 1.0;
+    s.directorSpawnMult = 1.0;
+    s.directorDamageMult = 1.0;
+    s.damageWindowAccum = 0;
+    s.damageWindowTimer = 0;
+    s.measuredDps = 0;
+    s.measuredDpsConf = 0;
+    s.killTimestamps = [];
     s.shakeTimer = 0;
     s.shakeIntensity = 0;
     s.redFlashTimer = 0;
@@ -1465,48 +1671,13 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         synthAudio.playLevelUp();
       }
 
-      // Every 10 correct answers spawns a milestone boss!
-      if (newTotalCorrect > 0 && newTotalCorrect % 10 === 0 && !s.boss && s.lastBossCorrect < newTotalCorrect) {
+      // Queue an escalating boss encounter every 10 correct answers
+      if (newTotalCorrect > 0 && newTotalCorrect % 10 === 0 && s.lastBossCorrect < newTotalCorrect) {
         s.lastBossCorrect = newTotalCorrect;
-        const course = COURSES[p.courseId];
-        const tier = Math.floor(newTotalCorrect / 10);
-        const expectedDps = estimateSquadDps(p.patternId, newTotalCorrect);
-        const bossHp = Math.round(
-          Math.max(460, expectedDps * (8.5 + Math.min(5.5, tier * 0.55))),
-        );
-        s.boss = {
-          id: s.nextId++,
-          name: `${course.bossName} MK-${tier}`,
-          shape: course.bossShape,
-          tier,
-          x: BATTLE_W + 140,
-          y: BATTLE_H / 2,
-          targetX: BATTLE_W - 210,
-          hp: bossHp,
-          maxHp: bossHp,
-          radius: 66,
-          age: 0,
-          fireTimer: 1.5,
-          flashTimer: 0,
-          accent: course.accentColor,
-          dyingTimer: 0,
-          burstAccum: 0,
-          phaseTimer: 4.0,
-          patternIdx: 0,
-          spiralAngle: 0,
-          chargeTimer: 0,
-          beamTimer: 0,
-        };
-        synthAudio.playWarning();
-        s.callouts.push({
-          x: BATTLE_W / 2,
-          y: 120,
-          text: `WARNING · ${course.bossName} MK-${tier}`,
-          color: '#FB7185',
-          life: 2.3,
-          maxLife: 2.3,
-          big: true,
-        });
+        s.pendingBossSpawn = true;
+        if (!s.boss && s.bossCooldownTimer > 0) {
+          s.bossCooldownTimer = 0;
+        }
       }
       return speedBonus;
     },
@@ -1713,37 +1884,33 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               : cfg.color;
       const accent = tier >= 4 ? '#FFFFFF' : isElite ? '#FFE4E6' : cfg.accent;
 
-      const loopBonus =
-        effectiveCorrect > 100 ? Math.pow(1.09, effectiveCorrect - 100) : 1;
-      const hpBaseScale =
-        (1 +
-          effectiveCorrect * 0.16 +
-          Math.pow(Math.max(0, effectiveCorrect - 18) * 0.1, 1.55)) *
-        loopBonus;
-      const rawHp = cfg.hp * hpBaseScale * (opts?.hpMult ?? 1) * (isElite ? 1.7 : 1);
-      const lateRamp =
-        effectiveCorrect <= 15
-          ? 1
-          : 1 + Math.min(1.5, (effectiveCorrect - 15) * 0.02);
-      const dpsFactor =
-        (kind === 'heavy' || kind === 'carrier' || kind === 'shield_aegis'
-          ? 2.2
+      // Pure DPS-driven dynamic HP: scales strictly from the player squad's actual
+      // effective firepower and the live director's density multiplier so enemies
+      // stay punchy and exhilarating instead of turning into unbeatable walls.
+      const ttkSec =
+        kind === 'heavy' || kind === 'carrier' || kind === 'shield_aegis'
+          ? 1.18
           : kind === 'laser_frigate' || kind === 'swarm_hive' || kind === 'bomber'
-            ? 1.55
+            ? 0.78
             : kind === 'heli' || kind === 'spinner' || kind === 'sniper' || kind === 'turret'
-              ? 1.05
-              : 0.54) * lateRamp;
-      const dpsTarget = dps * dpsFactor * (isElite ? 1.55 : 1) * (opts?.hpMult ?? 1);
-      const minFloor =
-        effectiveCorrect >= 12
-          ? Math.max(cfg.hp, dpsTarget * 0.6)
-          : effectiveCorrect >= 8
-            ? Math.max(cfg.hp, dpsTarget * 0.44)
-            : cfg.hp;
-      const maxCeil = Math.max(cfg.hp * 1.15, dpsTarget * 1.45);
-      const hp = Math.max(10, Math.round(Math.max(minFloor, Math.min(maxCeil, rawHp))));
-      const baseSpeed = -(cfg.spd * (0.8 + Math.random() * 0.2) + Math.min(130, effectiveCorrect * 0.85));
-      const rad = (opts?.radiusOverride ?? cfg.r) * (isElite ? 1.18 : 1 + tier * 0.03);
+              ? 0.46
+              : kind === 'splitter' || kind === 'interceptor'
+                ? 0.28
+                : 0.2;
+      const densityDivisor =
+        effectiveCorrect < 8 ? 1 : 1 + Math.min(0.65, (effectiveCorrect - 8) * 0.008);
+      const dynamicHp =
+        ((dps * ttkSec) / densityDivisor) *
+        (opts?.hpMult ?? 1) *
+        (isElite ? 1.52 : 1) *
+        s.directorHpMult;
+      const earlyFloor =
+        effectiveCorrect < 6
+          ? cfg.hp * 0.65
+          : Math.max(12, cfg.hp * 0.35);
+      const hp = Math.max(10, Math.round(Math.max(earlyFloor, dynamicHp)));
+      const baseSpeed = -(cfg.spd * (0.8 + Math.random() * 0.2) + Math.min(110, effectiveCorrect * 0.65));
+      const rad = (opts?.radiusOverride ?? cfg.r) * (isElite ? 1.16 : 1 + tier * 0.025);
       const earlyCooldownBonus = effectiveCorrect < 6 ? 0.95 : effectiveCorrect < 12 ? 0.45 : 0;
 
       return {
@@ -1784,24 +1951,44 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       };
     };
 
+    const getEffectiveDps = (patternIdNow: UpgradePatternId, effectiveCorrect: number): number => {
+      const s = simRef.current;
+      const priorDps = estimateSquadDps(patternIdNow, effectiveCorrect);
+      if (s.measuredDpsConf <= 0.05 || s.measuredDps <= 0) {
+        return priorDps;
+      }
+      const blended = priorDps * (1 - s.measuredDpsConf * 0.62) + s.measuredDps * (s.measuredDpsConf * 0.62);
+      return Math.max(priorDps * 0.28, Math.min(priorDps * 1.65, blended));
+    };
+
     const spawnEnemyWave = (courseIdNow: CourseId, effectiveCorrect: number) => {
       const s = simRef.current;
-      const maxLive = getMaxLiveEnemies(effectiveCorrect);
-      if (s.enemies.length >= maxLive) return;
+      const band = getEnemyBand(effectiveCorrect);
+      const maxLive = Math.min(MAX_ENEMIES, band.max);
+      const openSlots = maxLive - s.enemies.length;
+      if (openSlots <= 0) return;
+
+      // Dynamically trim wave size when crowding, or add a small boost when clearing too fast
+      const pressureQuota =
+        s.enemies.length >= band.ideal + 1.5
+          ? Math.max(1, Math.min(openSlots, Math.ceil(openSlots * 0.55)))
+          : openSlots;
+      let spawnedThisWave = 0;
       const pushEnemy = (en: Enemy) => {
-        if (s.enemies.length < maxLive) {
+        if (s.enemies.length < maxLive && spawnedThisWave < pressureQuota) {
           s.enemies.push(en);
+          spawnedThisWave++;
         }
       };
 
       const course = COURSES[courseIdNow];
       const pool = course.enemyPool;
-      const dps = estimateSquadDps(propsRef.current.patternId, effectiveCorrect);
+      const dps = getEffectiveDps(propsRef.current.patternId, effectiveCorrect);
       const tier = getThreatTier(effectiveCorrect);
 
       const waveNum = s.waveIndex++;
       // Gate enemy formations progressively so weak ships get calm, satisfying squads
-      // while upgraded fleets unleash fireworks against big multi-archetype formations.
+      // while upgraded fleets unleash fireworks against varied multi-archetype formations.
       const allowedFormations: number[] =
         effectiveCorrect < 3
           ? [0]
@@ -1817,17 +2004,19 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                     ? [0, 1, 2, 3, 4, 5, 6, 7, 8]
                     : [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
       const formationId = allowedFormations[waveNum % allowedFormations.length];
-      const densityBonus =
-        effectiveCorrect < 6
+      const spawnBonus =
+        s.directorSpawnMult > 1.35 ? 1 : s.directorSpawnMult < 0.72 ? -1 : 0;
+      const densityBonus = Math.max(
+        0,
+        (effectiveCorrect < 6
           ? 0
           : effectiveCorrect < 14
             ? 1
-            : effectiveCorrect < 26
+            : effectiveCorrect < 28
               ? 2
-              : effectiveCorrect < 45
-                ? 3
-                : 4;
-      const eliteChance = Math.min(0.62, Math.max(0, (tier - 1) * 0.18 + Math.max(0, effectiveCorrect - 55) * 0.004));
+              : 3) + spawnBonus,
+      );
+      const eliteChance = Math.min(0.42, Math.max(0, (tier - 1) * 0.12 + Math.max(0, effectiveCorrect - 55) * 0.0025));
 
       switch (formationId) {
         case 0: {
@@ -2610,7 +2799,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               }
             }
 
-            // Active & charging enemy laser beam corridors
+            // Active & charging enemy laser beam corridors + enemy hull collision avoidance
             for (const en of s.enemies) {
               if (en.kind === 'laser_frigate' && (en.chargeTimer > 0 || en.beamTimer > 0) && en.x > px - 40) {
                 const dyBeam = Math.abs(py - en.y);
@@ -2618,20 +2807,33 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                   hazard += en.beamTimer > 0 ? 50000 : 28000;
                 }
               }
-              const ex = en.x + en.vx * tOffset;
-              const ey = en.y + en.vy * tOffset;
-              const eDist = Math.hypot(ex - px, ey - py);
-              const hullSafe = en.radius + PLAYER_HIT_RADIUS + 66;
-              if (eDist < hullSafe) {
-                hazard += Math.pow(1 - eDist / hullSafe, 2) * 16000;
+              const predX =
+                en.movePattern === 'hover_strafe' && en.age < (en.kind === 'carrier' ? 11.0 : en.kind === 'sniper' ? 8.5 : 6.5)
+                  ? en.x + (en.stopX - en.x) * Math.min(1, 2.2 * tOffset)
+                  : en.x + en.vx * tOffset;
+              const predY = en.y + en.vy * tOffset;
+              const eDist = Math.hypot(predX - px, predY - py);
+              const hullHard = en.radius + PLAYER_HIT_RADIUS + 26;
+              const hullSafe = en.radius + PLAYER_HIT_RADIUS + 82;
+              const urgency = 1 / (0.24 + tOffset * 0.72);
+              if (eDist < hullHard) {
+                hazard += 75000 * urgency + (hullHard - eDist) * 800;
+              } else if (eDist < hullSafe) {
+                const u = 1 - (eDist - hullHard) / (hullSafe - hullHard);
+                hazard += u * u * 18000 * urgency;
               }
             }
 
             if (s.boss && s.boss.dyingTimer <= 0) {
               if ((s.boss.chargeTimer > 0 || s.boss.beamTimer > 0) && s.boss.x > px - 40) {
+                const beamHalf = PLAYER_HIT_RADIUS + (s.boss.tier >= 4 ? 108 : 82);
                 const dyBossBeam = Math.abs(py - s.boss.y);
-                if (dyBossBeam < PLAYER_HIT_RADIUS + 82) {
+                if (dyBossBeam < beamHalf) {
                   hazard += s.boss.beamTimer > 0 ? 60000 : 32000;
+                }
+                // Strongly discourage crossing directly through the boss beam line
+                if ((mainUnit.y - s.boss.y) * (py - s.boss.y) < 0 && Math.abs(mainUnit.y - s.boss.y) < beamHalf + 40) {
+                  hazard += 26000;
                 }
               }
             }
@@ -2676,7 +2878,13 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           // Pick primary offensive target (boss > high-threat/close enemies)
           let primaryY = BATTLE_H / 2;
           if (s.boss && s.boss.dyingTimer <= 0) {
-            primaryY = s.boss.y;
+            if (s.boss.chargeTimer > 0 || s.boss.beamTimer > 0) {
+              // Hold a clean flank position during beam fire instead of darting back into it
+              const flankSign = mainUnit.y >= s.boss.y ? 1 : -1;
+              primaryY = Math.max(96, Math.min(BATTLE_H - 96, s.boss.y + flankSign * 145));
+            } else {
+              primaryY = s.boss.y;
+            }
           } else if (s.enemies.length > 0) {
             let bestPri = -Infinity;
             for (const en of s.enemies) {
@@ -2733,13 +2941,14 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
 
               const wallPad = Math.min(cy - 76, BATTLE_H - 76 - cy);
               const wallPenalty = wallPad < 38 ? (38 - wallPad) * 2.5 : 0;
-              const depthPref = -Math.abs(cx - 215) * (inDanger ? 0.15 : 0.65);
-              const moveCost = Math.hypot(cx - mainUnit.x, cy - mainUnit.y) * (inDanger ? 0.18 : 0.35);
+              const depthPref = -Math.abs(cx - 215) * (inDanger ? 0.25 : 0.65);
+              const moveDist = Math.hypot(cx - mainUnit.x, cy - mainUnit.y);
+              const moveCost = moveDist * (inDanger ? 1.35 : 0.45);
               const commitBonus =
-                Math.hypot(cx - s.autoTargetX, cy - s.autoTargetY) < 42
+                Math.hypot(cx - s.autoTargetX, cy - s.autoTargetY) < 48
                   ? inDanger
-                    ? 120
-                    : 65
+                    ? 240
+                    : 95
                   : 0;
 
               const score =
@@ -2758,28 +2967,26 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
             }
           }
 
-          // When danger hits, commit directly to the safe corridor with minimal lag!
-          if (inDanger) {
-            const blend = 16;
-            s.autoTargetX += (bestX - s.autoTargetX) * Math.min(1, blend * dt);
-            s.autoTargetY += (bestY - s.autoTargetY) * Math.min(1, blend * dt);
-          } else {
-            const blend = 5.4;
-            s.autoTargetX += (bestX - s.autoTargetX) * Math.min(1, blend * dt);
-            s.autoTargetY += (bestY - s.autoTargetY) * Math.min(1, blend * dt);
-          }
+          // Smooth rate-limited target tracking so the ship NEVER teleports/warps across the screen
+          const blend = inDanger ? 8.5 : 4.2;
+          const desiredStepX = (bestX - s.autoTargetX) * Math.min(1, blend * dt);
+          const desiredStepY = (bestY - s.autoTargetY) * Math.min(1, blend * dt);
+          const maxStepX = 280 * dt;
+          const maxStepY = 440 * dt;
+          s.autoTargetX += Math.max(-maxStepX, Math.min(maxStepX, desiredStepX));
+          s.autoTargetY += Math.max(-maxStepY, Math.min(maxStepY, desiredStepY));
         }
 
-        // Crisp evasive agility when dodging, silky fighter glide when hunting
-        const springK = s.missSequenceActive ? 10 : inDanger ? 46 : 19;
-        const damping = s.missSequenceActive ? 5.2 : inDanger ? 8.6 : 6.4;
+        // Silky fighter inertia with bounded speed: agile dodges without any unnatural snapping
+        const springK = s.missSequenceActive ? 10 : inDanger ? 26 : 16;
+        const damping = s.missSequenceActive ? 5.2 : inDanger ? 7.8 : 6.2;
         const ax = (s.autoTargetX - mainUnit.x) * springK - mainUnit.vx * damping;
         const ay = (s.autoTargetY - mainUnit.y) * springK - mainUnit.vy * damping;
         mainUnit.vx += ax * dt;
         mainUnit.vy += ay * dt;
 
-        const maxVx = inDanger ? 440 : 240;
-        const maxVy = inDanger ? 720 : 370;
+        const maxVx = inDanger ? 280 : 190;
+        const maxVy = inDanger ? 430 : 300;
         mainUnit.vx = Math.max(-maxVx, Math.min(maxVx, mainUnit.vx));
         mainUnit.vy = Math.max(-maxVy, Math.min(maxVy, mainUnit.vy));
 
@@ -2787,8 +2994,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         mainUnit.y = Math.max(76, Math.min(BATTLE_H - 76, mainUnit.y + mainUnit.vy * dt));
 
         // Natural aircraft bank angle proportional to vertical speed
-        const targetTilt = Math.max(-0.36, Math.min(0.36, mainUnit.vy * 0.00072));
-        mainUnit.tilt += (targetTilt - mainUnit.tilt) * Math.min(1, 11 * dt);
+        const targetTilt = Math.max(-0.32, Math.min(0.32, mainUnit.vy * 0.00072));
+        mainUnit.tilt += (targetTilt - mainUnit.tilt) * Math.min(1, 10 * dt);
       }
 
       // Move wingmen smoothly into escort formation with soft spring lag
@@ -2833,14 +3040,92 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         fireUnitWeapons(u, unitState.loadout, dt, p.isDemo);
       }
 
-      // Enemy wave spawning (smoothly scaled by player strength so early game feels crisp)
+      // Closed-loop Dynamic Combat Director:
+      // Continuously measures real player DPS, live enemy crowding, and kill tempo,
+      // dynamically tuning enemy HP, incoming damage relief, and wave pacing so the
+      // battlefield stays brisk, readable, and exhilarating from Q1 through OVERDRIVE.
+      const band = getEnemyBand(effectiveCorrect);
+      const maxLive = Math.min(MAX_ENEMIES, band.max);
+      const hasTargets = s.enemies.length > 0 || (s.boss !== null && s.boss.dyingTimer <= 0);
+      if (hasTargets) {
+        s.damageWindowTimer += dt;
+        if (s.damageWindowTimer >= 0.45) {
+          const sampleDps = s.damageWindowAccum / Math.max(0.25, s.damageWindowTimer);
+          const prior = estimateSquadDps(p.patternId, effectiveCorrect);
+          if (sampleDps > prior * 0.08) {
+            const clampedSample = Math.max(prior * 0.25, Math.min(prior * 1.85, sampleDps));
+            const alpha = s.measuredDpsConf < 0.2 ? 0.55 : 0.26;
+            s.measuredDps = s.measuredDps <= 0 ? clampedSample : s.measuredDps * (1 - alpha) + clampedSample * alpha;
+            s.measuredDpsConf = Math.min(1, s.measuredDpsConf + 0.16);
+          }
+          s.damageWindowAccum = 0;
+          s.damageWindowTimer = 0;
+        }
+      }
+
+      s.directorTimer += dt;
+      if (s.directorTimer >= 0.25) {
+        const dStep = s.directorTimer;
+        s.directorTimer = 0;
+        // Prune kill timestamps to rolling 3.2s window
+        const cutoff = s.time - 3.2;
+        while (s.killTimestamps.length > 0 && s.killTimestamps[0] < cutoff) {
+          s.killTimestamps.shift();
+        }
+        const liveCount = s.enemies.length;
+        const avgAge =
+          liveCount > 0
+            ? s.enemies.reduce((acc, en) => acc + en.age, 0) / liveCount
+            : 0;
+        const crowdErr = (liveCount - band.ideal) / Math.max(1.5, band.max - band.ideal);
+        // Positive = overwhelmed / too spongy; Negative = clearing too fast / empty
+        const ageErr = liveCount > 0 ? (avgAge - 2.8) / 3.2 : -0.45;
+
+        let targetHpMult = s.directorHpMult;
+        if (crowdErr > 0.2 || avgAge > 4.2) {
+          // Crowding or lingering enemies -> aggressively soften upcoming enemy HP
+          const drop = Math.max(0, crowdErr * 0.48) + Math.max(0, ageErr * 0.32);
+          targetHpMult -= drop * dStep * 1.45;
+        } else if (liveCount <= band.min && s.killTimestamps.length >= Math.max(2, Math.round(band.min))) {
+          // Shredding waves effortlessly with empty space -> modestly lift HP so shots feel juicy
+          targetHpMult += 0.28 * dStep;
+        } else {
+          // Gently relax toward neutral baseline
+          targetHpMult += (1.0 - targetHpMult) * 0.18 * dStep;
+        }
+        s.directorHpMult = Math.max(0.24, Math.min(1.75, targetHpMult));
+
+        // Dynamic spawn rate multiplier: faster when sparse, calmer when crowded
+        const desiredSpawnMult = Math.max(
+          0.42,
+          Math.min(2.25, 1.0 - crowdErr * 0.95 + (liveCount <= band.min - 1 ? 0.55 : 0)),
+        );
+        s.directorSpawnMult += (desiredSpawnMult - s.directorSpawnMult) * Math.min(1, dStep * 3.0);
+
+        // Live damage relief: if already crowded, help player carve through cleanly with juicy pops
+        const desiredDmgRelief =
+          liveCount >= band.max - 1
+            ? 2.25
+            : crowdErr > 0.35
+              ? 1.0 + crowdErr * 1.25
+              : avgAge > 5.0
+                ? 1.0 + Math.min(0.85, (avgAge - 5.0) * 0.28)
+                : 1.0;
+        s.directorDamageMult += (desiredDmgRelief - s.directorDamageMult) * Math.min(1, dStep * 3.2);
+      }
+
+      // Enemy wave spawning (driven by dynamic density band & kill tempo)
       if (!s.boss) {
-        const maxLive = getMaxLiveEnemies(effectiveCorrect);
-        const refillThreshold = effectiveCorrect < 8 ? 0 : effectiveCorrect < 20 ? 1 : effectiveCorrect < 45 ? 2 : 3;
         s.spawnTimer -= dt;
-        if (s.enemies.length < maxLive && (s.spawnTimer <= 0 || s.enemies.length <= refillThreshold)) {
+        const underMin = s.enemies.length < band.min;
+        const criticallyEmpty = s.enemies.length === 0;
+        if (
+          s.enemies.length < maxLive &&
+          (criticallyEmpty || (underMin && s.spawnTimer <= 0.35) || s.spawnTimer <= 0)
+        ) {
           spawnEnemyWave(p.courseId, effectiveCorrect);
-          s.spawnTimer = getWaveInterval(effectiveCorrect);
+          const baseInterval = getBaseWaveInterval(effectiveCorrect);
+          s.spawnTimer = Math.max(0.45, Math.min(3.4, baseInterval / Math.max(0.42, s.directorSpawnMult)));
         }
       }
 
@@ -2932,11 +3217,56 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           }
         }
 
+        // Helper to process enemy destruction cleanly (used by direct hits AND missile splash)
+        const destroyEnemyAt = (idx: number) => {
+          const dead = s.enemies[idx];
+          if (!dead) return;
+          s.enemiesDefeated += 1;
+          s.killTimestamps.push(s.time);
+          s.combo += 1;
+          s.comboTimer = 3.2;
+          const killPts = Math.round(dead.scoreValue * (1 + Math.min(s.combo * 0.08, 4.0)));
+          s.score += killPts;
+          s.questionCombatScore += killPts;
+          const big =
+            dead.isElite ||
+            dead.kind === 'heavy' ||
+            dead.kind === 'carrier' ||
+            dead.kind === 'laser_frigate' ||
+            dead.kind === 'swarm_hive' ||
+            dead.kind === 'shield_aegis';
+          spawnExplosion(dead.x, dead.y, dead.accent, big ? 26 : 12, dead.radius * (big ? 1.15 : 0.9), big);
+          if (big && p.settings.screenShake) {
+            s.shakeTimer = Math.max(s.shakeTimer, 0.14);
+            s.shakeIntensity = Math.max(s.shakeIntensity, dead.isElite ? 6 : 4);
+          }
+          if (!p.isDemo) synthAudio.playExplosion(big);
+
+          // Splitter crystals burst into 2 fast mini-drones (strictly respecting dynamic band cap)
+          const splitCap = Math.min(MAX_ENEMIES, getEnemyBand(effectiveCorrect).max);
+          if (dead.splitCount > 0 && s.enemies.length < splitCap) {
+            const dpsNow = getEffectiveDps(p.patternId, effectiveCorrect);
+            for (const sg of [-1, 1]) {
+              if (s.enemies.length >= splitCap) break;
+              s.enemies.push(
+                createEnemy('drone', dead.x + 8, Math.max(82, Math.min(BATTLE_H - 82, dead.y + sg * 24)), 'swoop_dive', effectiveCorrect, dpsNow, {
+                  vx: -200,
+                  amp: 48 * sg,
+                  hpMult: 0.65,
+                  radiusOverride: 13,
+                  fireDelay: 1.0 + Math.random() * 0.4,
+                }),
+              );
+            }
+          }
+          s.enemies.splice(idx, 1);
+        };
+
         // Hit enemies
         if (!remove) {
           for (let j = s.enemies.length - 1; j >= 0; j--) {
             const en = s.enemies[j];
-            if (b.hitIds.has(en.id)) continue;
+            if (!en || b.hitIds.has(en.id)) continue;
             const halfLen = b.kind === 'laser' ? (b.beamLen ?? 40) * 0.5 : 0;
             const dx = Math.abs(b.x - en.x);
             const dy = Math.abs(b.y - en.y);
@@ -2945,14 +3275,29 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               : Math.hypot(b.x - en.x, b.y - en.y) < b.radius + en.radius + 3;
             if (hit) {
               b.hitIds.add(en.id);
-              en.hp -= b.damage;
+              // Track raw player DPS before director relief so measuredDps reflects true firepower
+              s.damageWindowAccum += b.damage;
+              const ageRelief = en.age > 6.5 ? 1 + Math.min(1.1, (en.age - 6.5) * 0.25) : 1;
+              en.hp -= b.damage * s.directorDamageMult * ageRelief;
               en.flashTimer = 0.06;
               if (b.kind === 'missile' && b.burstRadius) {
                 spawnExplosion(b.x, b.y, '#FB923C', 8, b.burstRadius * 0.55);
+                const splashKilledIds: number[] = [];
                 for (const other of s.enemies) {
                   if (other.id !== en.id && Math.hypot(other.x - b.x, other.y - b.y) < b.burstRadius + other.radius) {
-                    other.hp -= b.damage * 0.45;
+                    const splashDmg = b.damage * 0.45;
+                    s.damageWindowAccum += splashDmg;
+                    other.hp -= splashDmg * s.directorDamageMult;
                     other.flashTimer = 0.05;
+                    if (other.hp <= 0) splashKilledIds.push(other.id);
+                  }
+                }
+                if (en.hp <= 0) {
+                  destroyEnemyAt(j);
+                }
+                for (let k = s.enemies.length - 1; k >= 0; k--) {
+                  if (splashKilledIds.includes(s.enemies[k].id)) {
+                    destroyEnemyAt(k);
                   }
                 }
               } else {
@@ -2966,46 +3311,9 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                   size: 2.4,
                   color: b.color,
                 });
-              }
-              if (en.hp <= 0) {
-                s.enemiesDefeated += 1;
-                s.combo += 1;
-                s.comboTimer = 3.2;
-                const killPts = Math.round(en.scoreValue * (1 + Math.min(s.combo * 0.08, 4.0)));
-                s.score += killPts;
-                s.questionCombatScore += killPts;
-                const big =
-                  en.isElite ||
-                  en.kind === 'heavy' ||
-                  en.kind === 'carrier' ||
-                  en.kind === 'laser_frigate' ||
-                  en.kind === 'swarm_hive' ||
-                  en.kind === 'shield_aegis';
-                spawnExplosion(en.x, en.y, en.accent, big ? 26 : 12, en.radius * (big ? 1.15 : 0.9), big);
-                if (big && p.settings.screenShake) {
-                  s.shakeTimer = Math.max(s.shakeTimer, 0.14);
-                  s.shakeIntensity = Math.max(s.shakeIntensity, en.isElite ? 6 : 4);
+                if (en.hp <= 0) {
+                  destroyEnemyAt(j);
                 }
-                if (!p.isDemo) synthAudio.playExplosion(big);
-
-                // Splitter crystals burst into 2 fast mini-drones (capped so early/mid stays clean)
-                const splitCap = Math.min(MAX_ENEMIES, getMaxLiveEnemies(effectiveCorrect) + 2);
-                if (en.splitCount > 0 && s.enemies.length < splitCap) {
-                  const dpsNow = estimateSquadDps(p.patternId, effectiveCorrect);
-                  for (const sg of [-1, 1]) {
-                    if (s.enemies.length >= splitCap) break;
-                    s.enemies.push(
-                      createEnemy('drone', en.x + 8, Math.max(82, Math.min(BATTLE_H - 82, en.y + sg * 24)), 'swoop_dive', effectiveCorrect, dpsNow, {
-                        vx: -200,
-                        amp: 48 * sg,
-                        hpMult: 0.65,
-                        radiusOverride: 13,
-                        fireDelay: 1.0 + Math.random() * 0.4,
-                      }),
-                    );
-                  }
-                }
-                s.enemies.splice(j, 1);
               }
               if (b.hitIds.size > b.pierce) {
                 remove = true;
@@ -3024,6 +3332,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
             : Math.hypot(b.x - boss.x, b.y - boss.y) < boss.radius + b.radius;
           if (hit) {
             b.hitIds.add(boss.id);
+            s.damageWindowAccum += b.damage;
             boss.hp -= b.damage;
             boss.flashTimer = 0.05;
             pushParticle({
@@ -3150,20 +3459,65 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           }
         }
 
-        // Carrier deploys fresh mini-drones from its launch bay!
-        const liveCapNow = getMaxLiveEnemies(effectiveCorrect);
-        if (en.kind === 'carrier' && en.x < BATTLE_W - 60 && en.x > 340 && s.enemies.length < liveCapNow) {
+        // Natural fly-by peel: advancing enemies bank away from the player's lane
+        // instead of flying straight through the player hull.
+        if (mainUnit && !s.playerHullDestroyed && en.x < mainUnit.x + 240 && en.x > mainUnit.x - 110) {
+          const dyFromPlayer = en.y - mainUnit.y;
+          const safeVert = en.radius + PLAYER_HIT_RADIUS + 54;
+          if (Math.abs(dyFromPlayer) < safeVert) {
+            const steerDir = dyFromPlayer >= 0 ? 1 : -1;
+            const push = (safeVert - Math.abs(dyFromPlayer)) * 5.2;
+            en.y = Math.max(70, Math.min(BATTLE_H - 70, en.y + steerDir * push * dt));
+            en.baseY = Math.max(76, Math.min(BATTLE_H - 76, en.baseY + steerDir * push * 0.65 * dt));
+          }
+        }
+
+        // Soft separation between nearby enemies so formations stay clean & readable
+        for (let k = i - 1; k >= 0; k--) {
+          const other = s.enemies[k];
+          const sdx = en.x - other.x;
+          const sdy = en.y - other.y;
+          const minSep = en.radius + other.radius + 14;
+          const dSq = sdx * sdx + sdy * sdy;
+          if (dSq > 0.01 && dSq < minSep * minSep) {
+            const d = Math.sqrt(dSq);
+            const overlap = (minSep - d) * 0.5;
+            const nx = sdx / d;
+            const ny = sdy / d;
+            en.x += nx * overlap * Math.min(1, 5.5 * dt);
+            en.y = Math.max(72, Math.min(BATTLE_H - 72, en.y + ny * overlap * Math.min(1, 5.5 * dt)));
+            other.x -= nx * overlap * Math.min(1, 5.5 * dt);
+            other.y = Math.max(72, Math.min(BATTLE_H - 72, other.y - ny * overlap * Math.min(1, 5.5 * dt)));
+          }
+        }
+
+        // Final hard anti-overlap guarantee during normal flight
+        if (mainUnit && !s.missSequenceActive && !s.playerHullDestroyed) {
+          const hdx = en.x - mainUnit.x;
+          const hdy = en.y - mainUnit.y;
+          const hardMin = en.radius + PLAYER_HIT_RADIUS + 20;
+          const hDist = Math.hypot(hdx, hdy);
+          if (hDist < hardMin) {
+            const ang = hDist > 0.1 ? Math.atan2(hdy, hdx) : (en.id % 2 === 0 ? -Math.PI * 0.35 : Math.PI * 0.35);
+            en.x = mainUnit.x + Math.cos(ang) * hardMin;
+            en.y = Math.max(70, Math.min(BATTLE_H - 70, mainUnit.y + Math.sin(ang) * hardMin));
+          }
+        }
+
+        // Carrier deploys fresh mini-drones from its launch bay (respecting dynamic band cap)!
+        const liveCapNow = Math.min(MAX_ENEMIES, getEnemyBand(effectiveCorrect).max);
+        if (en.kind === 'carrier' && en.x < BATTLE_W - 60 && en.x > 380 && s.enemies.length < liveCapNow) {
           en.specialTimer -= dt;
           if (en.specialTimer <= 0) {
-            en.specialTimer = Math.max(2.6, 3.8 - effectiveCorrect * 0.015);
-            const dpsNow = estimateSquadDps(p.patternId, effectiveCorrect);
+            en.specialTimer = Math.max(2.9, 4.1 - effectiveCorrect * 0.012);
+            const dpsNow = getEffectiveDps(p.patternId, effectiveCorrect);
             for (const sg of [-1, 1]) {
               if (s.enemies.length >= liveCapNow) break;
               s.enemies.push(
                 createEnemy('drone', en.x - 24, en.y + sg * 18, 'swoop_dive', effectiveCorrect, dpsNow, {
-                  vx: -245,
+                  vx: -235,
                   amp: 42,
-                  hpMult: 0.55,
+                  hpMult: 0.6,
                   radiusOverride: 13,
                   fireDelay: 1.0 + Math.random() * 0.5,
                 }),
@@ -3173,10 +3527,10 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         }
 
         // Swarm Hive emits micro-insects & homing spore rockets!
-        if (en.kind === 'swarm_hive' && en.x < BATTLE_W - 60 && en.x > 340) {
+        if (en.kind === 'swarm_hive' && en.x < BATTLE_W - 60 && en.x > 380) {
           en.specialTimer -= dt;
           if (en.specialTimer <= 0) {
-            en.specialTimer = Math.max(2.2, 3.2 - en.tier * 0.25);
+            en.specialTimer = Math.max(2.5, 3.5 - en.tier * 0.22);
             if (s.enemyBullets.length < MAX_ENEMY_BULLETS - 2) {
               for (const sg of [-1, 1]) {
                 s.enemyBullets.push({
@@ -3195,12 +3549,12 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               }
             }
             if (s.enemies.length < liveCapNow) {
-              const dpsNow = estimateSquadDps(p.patternId, effectiveCorrect);
+              const dpsNow = getEffectiveDps(p.patternId, effectiveCorrect);
               s.enemies.push(
                 createEnemy('insect', en.x - 18, en.y, 'swoop_dive', effectiveCorrect, dpsNow, {
-                  vx: -245,
+                  vx: -235,
                   amp: 64,
-                  hpMult: 0.55,
+                  hpMult: 0.6,
                   radiusOverride: 14,
                   fireDelay: 1.0,
                 }),
@@ -3422,7 +3776,62 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         if (en.x < -100) s.enemies.splice(i, 1);
       }
 
-      // Update boss (multi-phase rotating attack patterns!)
+      // Recurring escalating boss encounters (quiz milestones + combat timer)
+      if (!s.boss && !s.playerHullDestroyed && !s.missSequenceActive) {
+        if (s.bossCooldownTimer > 0) {
+          s.bossCooldownTimer -= dt;
+        }
+        const shouldSpawn =
+          s.bossCooldownTimer <= 0 &&
+          (s.pendingBossSpawn || (!p.isDemo && s.time > 14) || (p.isDemo && s.time > 10));
+        if (shouldSpawn) {
+          s.pendingBossSpawn = false;
+          s.bossCount += 1;
+          const tier = s.bossCount;
+          const effectiveDps = getEffectiveDps(p.patternId, effectiveCorrect);
+          const bossHpMult = Math.max(0.65, Math.min(1.25, s.directorHpMult));
+          const bossHp = Math.round(
+            Math.max(420, effectiveDps * (7.2 + Math.min(4.8, tier * 0.45)) * bossHpMult),
+          );
+          s.boss = {
+            id: s.nextId++,
+            name: `${course.bossName} MK-${tier}`,
+            shape: course.bossShape,
+            tier,
+            x: BATTLE_W + 140,
+            y: BATTLE_H / 2,
+            targetX: BATTLE_W - 220,
+            hp: bossHp,
+            maxHp: bossHp,
+            radius: 66 + Math.min(14, (tier - 1) * 3),
+            age: 0,
+            fireTimer: 1.5,
+            flashTimer: 0,
+            accent: course.accentColor,
+            dyingTimer: 0,
+            burstAccum: 0,
+            phaseTimer: 4.0,
+            patternIdx: 0,
+            spiralAngle: 0,
+            chargeTimer: 0,
+            beamTimer: 0,
+            bobPhase: 0,
+            bobSpeed: 0.95,
+          };
+          if (!p.isDemo) synthAudio.playWarning();
+          s.callouts.push({
+            x: BATTLE_W / 2,
+            y: 120,
+            text: `WARNING · ${course.bossName} MK-${tier}`,
+            color: tier >= 5 ? '#FDE047' : '#FB7185',
+            life: 2.3,
+            maxLife: 2.3,
+            big: true,
+          });
+        }
+      }
+
+      // Update boss (multi-phase rotating attack patterns with escalating MK armaments!)
       if (s.boss) {
         const boss = s.boss;
         boss.age += dt;
@@ -3457,11 +3866,21 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               big: true,
             });
             s.boss = null;
+            s.bossCooldownTimer = s.pendingBossSpawn ? 3.5 : 24;
           }
         } else {
           const enraged = boss.hp < boss.maxHp * 0.55;
           boss.x += (boss.targetX - boss.x) * Math.min(1, 2.2 * dt);
-          boss.y = BATTLE_H / 2 + Math.sin(boss.age * (enraged ? 1.45 : 1.05)) * 175;
+          // Smoothly hold position while charging/firing the Hyper Beam so dodge lanes never flip abruptly
+          const targetBobSpeed =
+            boss.chargeTimer > 0 || boss.beamTimer > 0
+              ? 0
+              : enraged
+                ? 1.28
+                : 0.92;
+          boss.bobSpeed += (targetBobSpeed - boss.bobSpeed) * Math.min(1, 5.2 * dt);
+          boss.bobPhase += boss.bobSpeed * dt;
+          boss.y = BATTLE_H / 2 + Math.sin(boss.bobPhase) * 168;
           if (boss.beamTimer > 0) boss.beamTimer = Math.max(0, boss.beamTimer - dt);
 
           boss.phaseTimer -= dt;
@@ -3485,69 +3904,85 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           }
 
           boss.fireTimer -= dt;
-          boss.spiralAngle += dt * (enraged ? 3.8 : 2.6);
+          boss.spiralAngle += dt * (enraged ? 3.6 : 2.5);
 
           if (boss.fireTimer <= 0 && boss.chargeTimer <= 0 && s.enemyBullets.length < MAX_ENEMY_BULLETS) {
             const aim = mainUnit ?? {x: 220, y: BATTLE_H / 2};
             const aimAng = Math.atan2(aim.y - boss.y, aim.x - boss.x);
+            const tierColor = boss.tier >= 5 ? '#FDE047' : boss.tier >= 4 ? '#FB7185' : boss.accent;
             if (boss.patternIdx === 0) {
-              // Pattern 1: Fierce aimed fan volley with guaranteed dodgeable lanes
-              boss.fireTimer = Math.max(0.68, 1.2 - Math.min(0.42, boss.tier * 0.04));
+              // Pattern 1: Fierce aimed fan volley (+ MK-2+ side railgun bolts!)
+              boss.fireTimer = Math.max(0.72, 1.22 - Math.min(0.42, boss.tier * 0.04));
               const shots = Math.min(7, (enraged ? 5 : 3) + Math.floor(boss.tier / 3));
               for (let k = 0; k < shots; k++) {
                 const ang = aimAng + (k - (shots - 1) / 2) * 0.22;
                 s.enemyBullets.push({
                   x: boss.x - 56,
                   y: boss.y,
-                  vx: Math.cos(ang) * (enraged ? 320 : 275),
-                  vy: Math.sin(ang) * (enraged ? 320 : 275),
+                  vx: Math.cos(ang) * (enraged ? 310 : 265),
+                  vy: Math.sin(ang) * (enraged ? 310 : 265),
                   radius: 7,
                   hp: 15,
                   isPiercing: false,
                   age: 0,
-                  color: '#FB7185',
+                  color: boss.tier >= 5 && k % 2 === 1 ? '#FDE047' : '#FB7185',
                 });
               }
+              if (boss.tier >= 2) {
+                for (const sg of [-1, 1]) {
+                  s.enemyBullets.push({
+                    x: boss.x - 82,
+                    y: boss.y + sg * 32,
+                    vx: -345,
+                    vy: sg * 18,
+                    radius: 6,
+                    hp: 12,
+                    isPiercing: false,
+                    age: 0,
+                    color: tierColor,
+                  });
+                }
+              }
             } else if (boss.patternIdx === 1) {
-              // Pattern 2: Twin counter-rotating spiral barrage with weaveable corridors
-              boss.fireTimer = enraged ? 0.34 : 0.46;
+              // Pattern 2: Counter-rotating spiral barrage with weaveable corridors
+              boss.fireTimer = enraged ? 0.36 : 0.48;
               const spokes = enraged ? 4 : 3;
               for (let k = 0; k < spokes; k++) {
                 const ang = boss.spiralAngle + (k * Math.PI * 2) / spokes;
                 s.enemyBullets.push({
                   x: boss.x - 18,
                   y: boss.y,
-                  vx: Math.cos(ang) * 255,
-                  vy: Math.sin(ang) * 255,
+                  vx: Math.cos(ang) * 245,
+                  vy: Math.sin(ang) * 245,
                   radius: 6.5,
                   hp: 12,
                   isPiercing: false,
                   age: 0,
-                  color: k % 2 === 0 ? boss.accent : '#F472B6',
+                  color: k % 2 === 0 ? tierColor : '#F472B6',
                 });
               }
             } else if (boss.patternIdx === 2) {
-              // Pattern 3: Homing enemy missile salvo + escort drone launch!
-              boss.fireTimer = Math.max(0.75, 1.25 - Math.min(0.4, boss.tier * 0.03));
-              const missiles = enraged ? 4 : 3;
+              // Pattern 3: Homing enemy missile salvo (+ MK-3+ shoulder pod extra!)
+              boss.fireTimer = Math.max(0.8, 1.28 - Math.min(0.4, boss.tier * 0.03));
+              const missiles = Math.min(5, (enraged ? 3 : 2) + (boss.tier >= 3 ? 1 : 0));
               for (let k = 0; k < missiles; k++) {
                 const spreadY = (k - (missiles - 1) / 2) * 145;
                 s.enemyBullets.push({
-                  x: boss.x - 42,
-                  y: boss.y + (k - (missiles - 1) / 2) * 26,
+                  x: boss.x - (boss.tier >= 3 ? 18 : 42),
+                  y: boss.y + (k - (missiles - 1) / 2) * (boss.tier >= 3 ? 38 : 26),
                   vx: -195,
                   vy: spreadY,
                   radius: 7.5,
                   hp: 12,
                   isPiercing: false,
                   age: 0,
-                  color: '#FB923C',
+                  color: boss.tier >= 5 ? '#FDE047' : '#FB923C',
                   kind: 'missile',
                   homing: true,
                 });
               }
-              if (s.enemies.length < 5 && Math.random() < 0.45) {
-                const dpsNow = estimateSquadDps(p.patternId, effectiveCorrect);
+              if (s.enemies.length < 4 && Math.random() < 0.4) {
+                const dpsNow = getEffectiveDps(p.patternId, effectiveCorrect);
                 s.enemies.push(
                   createEnemy('drone', boss.x - 36, boss.y + (Math.random() < 0.5 ? -54 : 54), 'swoop_dive', effectiveCorrect, dpsNow, {
                     vx: -240,
@@ -3569,7 +4004,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
                 hp: 16,
                 isPiercing: false,
                 age: 0,
-                color: boss.accent,
+                color: tierColor,
                 kind: 'ring',
                 growRate: 30,
               });
@@ -4218,24 +4653,24 @@ function estimateSquadDps(patternId: UpgradePatternId, totalCorrect: number): nu
   for (const u of squad.units) {
     const l = u.loadout;
     const scale = u.slotIndex === 0 ? 1 : 0.72;
-    const speedFactor = Math.min(1.85, Math.max(1, l.globalSpeedMult));
-    const pierceFactor = 1 + Math.min(3, l.normalPierce) * 0.25;
+    const speedFactor = Math.min(1.65, Math.max(1, l.globalSpeedMult));
+    const pierceFactor = 1 + Math.min(2, l.normalPierce) * 0.16;
     let dps = 0;
     if (l.normalEnabled) {
-      dps += l.normalBarrels * l.normalDamage * l.normalRate * speedFactor * pierceFactor;
+      dps += l.normalBarrels * l.normalDamage * l.normalRate * speedFactor * pierceFactor * 0.85;
     }
-    dps += (l.spreadUpCount + l.spreadDownCount) * l.spreadDamage * l.spreadRate * speedFactor;
-    dps += l.twinPairs * 2 * l.twinDamage * l.twinRate * speedFactor;
-    dps += (l.missileBottom + l.missileTop) * l.missileDamage * l.missileRate * speedFactor * 1.15;
-    dps += l.crossPairs * (l.crossSingleMode ? 1 : 2) * l.crossDamage * l.crossRate * 1.75;
-    dps += l.rippleCount * l.rippleDamage * l.rippleRate * 2.1;
-    dps += l.laserBeams * l.laserDamage * l.laserRate * 2.4;
+    dps += (l.spreadUpCount + l.spreadDownCount) * l.spreadDamage * l.spreadRate * speedFactor * 0.52;
+    dps += l.twinPairs * 2 * l.twinDamage * l.twinRate * speedFactor * 0.82;
+    dps += (l.missileBottom + l.missileTop) * l.missileDamage * l.missileRate * 1.02;
+    dps += l.crossPairs * (l.crossSingleMode ? 1 : 2) * l.crossDamage * l.crossRate * 1.05;
+    dps += l.rippleCount * l.rippleDamage * l.rippleRate * 1.25;
+    dps += l.laserBeams * l.laserDamage * l.laserRate * 1.45;
     dps +=
       l.droneCount *
       l.droneDamage *
       l.droneFireRate *
-      (l.droneLaserSync ? 1.85 : 1) *
-      (l.droneMissileSync ? 1.25 : 1);
+      (l.droneLaserSync ? 1.35 : 0.88) *
+      (l.droneMissileSync ? 1.15 : 1);
     total += dps * l.globalDamageMult * scale;
   }
   return Math.max(40, total);

@@ -1420,7 +1420,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     waveIndex: 0,
     lastBossCorrect: 0,
     bossCount: 0,
-    bossCooldownTimer: 26,
+    bossCooldownTimer: 0,
     pendingBossSpawn: false,
     directorTimer: 0,
     directorHpMult: 1.0,
@@ -1490,7 +1490,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     s.waveIndex = 0;
     s.lastBossCorrect = 0;
     s.bossCount = 0;
-    s.bossCooldownTimer = 26;
+    s.bossCooldownTimer = 0;
     s.pendingBossSpawn = false;
     s.directorTimer = 0;
     s.directorHpMult = 1.0;
@@ -3823,7 +3823,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         }
         const shouldSpawn =
           s.bossCooldownTimer <= 0 &&
-          (s.pendingBossSpawn || (!p.isDemo && s.time > 14) || (p.isDemo && s.time > 10));
+          (p.isDemo ? s.time > 28 : s.pendingBossSpawn);
         if (shouldSpawn) {
           s.pendingBossSpawn = false;
           s.bossCount += 1;
@@ -3906,7 +3906,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
               big: true,
             });
             s.boss = null;
-            s.bossCooldownTimer = s.pendingBossSpawn ? 3.5 : 24;
+            s.bossCooldownTimer = p.isDemo ? 38 : s.pendingBossSpawn ? 10 : 0;
             // Seamlessly resume regular waves after a brief celebratory breather
             s.spawnTimer = 1.5;
             s.directorHpMult = s.directorHpMult * 0.65 + 0.35;

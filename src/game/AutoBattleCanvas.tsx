@@ -1445,6 +1445,12 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
     autoTargetY: BATTLE_H / 2,
     smoothPrimaryY: BATTLE_H / 2,
     smoothedTopFraction: -1,
+    portraitBelowMode: null as boolean | null,
+    portraitLastW: 0,
+    portraitLastH: 0,
+    portraitLastIsPortrait: null as boolean | null,
+    smoothedOffsetY: null as number | null,
+    smoothedYSpread: null as number | null,
     units: [makeUnitRuntime(0, 220, BATTLE_H / 2)] as UnitRuntime[],
     playerBullets: [] as PlayerBullet[],
     enemyBullets: [] as EnemyBullet[],
@@ -4291,8 +4297,8 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
       // 5. Compute transform for the 1280x720 combat plane.
       // On narrow portrait phones, expand vertical combat spacing and uniformly scale
       // ships, enemies, bosses, bullets, and effects so readability matches PC without cropping.
-      // If vertical space below the quiz choices is comfortable (>= 260px), keep the action
-      // cleanly below the choices; on shorter phones, fall back to centered behind the quiz.
+      // Lock the "below choices" vs "centered behind quiz" placement per viewport size so boss
+      // transitions or wrapping question text never snap the battlefield upward into the choices.
       const isNarrowPortrait = cssW < cssH * 0.9;
       const finalScale = isNarrowPortrait
         ? cssW / BATTLE_W
@@ -4304,7 +4310,7 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
         ? Math.min(1.95, Math.max(1.0, targetVisualScale / finalScale))
         : 1;
 
-      const rawTopFrac = Math.max(0.24, Math.min(0.62, p.combatTopFraction ?? 0.42));
+      const rawTopFrac = Math.max(0.24, Math.min(0.68, p.combatTopFraction ?? 0.42));
       if (s.smoothedTopFraction < 0) {
         s.smoothedTopFraction = rawTopFrac;
       } else {
@@ -4315,25 +4321,55 @@ export const AutoBattleCanvas: React.FC<AutoBattleCanvasProps> = ({
           ? cssH * s.smoothedTopFraction
           : 0;
       const bottomSafePx = 30;
-      const freeBelowPx = cssH - overlayBottomPx - bottomSafePx;
-      const placeBelowChoices = isNarrowPortrait && !p.isDemo && freeBelowPx >= 240;
       const playableSpanPx = 560 * finalScale; // logical y range [80 .. 640]
+      const freeBelowPx = cssH - overlayBottomPx - bottomSafePx;
 
-      const ySpread = isNarrowPortrait
+      const viewportChanged =
+        s.portraitLastIsPortrait !== isNarrowPortrait ||
+        Math.abs(cssW - s.portraitLastW) > 32 ||
+        Math.abs(cssH - s.portraitLastH) > 80;
+      const minBelowPx = Math.max(150, playableSpanPx * 0.92);
+      if (viewportChanged || s.portraitBelowMode === null) {
+        s.portraitLastIsPortrait = isNarrowPortrait;
+        s.portraitLastW = cssW;
+        s.portraitLastH = cssH;
+        s.portraitBelowMode = isNarrowPortrait && !p.isDemo && freeBelowPx >= minBelowPx;
+        if (viewportChanged) {
+          s.smoothedOffsetY = null;
+          s.smoothedYSpread = null;
+        }
+      } else if (s.portraitBelowMode && freeBelowPx < 110) {
+        s.portraitBelowMode = false;
+      }
+      const placeBelowChoices = Boolean(isNarrowPortrait && !p.isDemo && s.portraitBelowMode);
+
+      const safeFreeBelowPx = Math.max(120, freeBelowPx);
+      const targetYSpread = isNarrowPortrait
         ? placeBelowChoices
-          ? Math.min(2.2, Math.max(1.0, (freeBelowPx * 0.88) / playableSpanPx))
+          ? Math.min(2.2, Math.max(1.0, (safeFreeBelowPx * 0.88) / playableSpanPx))
           : Math.min(1.65, Math.max(1.0, ((cssH - bottomSafePx) * 0.62) / playableSpanPx))
         : 1;
-      const mapY = (y: number) =>
-        isNarrowPortrait ? (y - BATTLE_H * 0.5) * ySpread + BATTLE_H * 0.5 : y;
-      const offsetX = (cssW - BATTLE_W * finalScale) * 0.5;
-      const offsetY = isNarrowPortrait
+      const targetOffsetY = isNarrowPortrait
         ? placeBelowChoices
-          ? overlayBottomPx + freeBelowPx * 0.5 - BATTLE_H * 0.5 * finalScale
+          ? overlayBottomPx + safeFreeBelowPx * 0.5 - BATTLE_H * 0.5 * finalScale
           : p.isDemo
             ? (cssH - BATTLE_H * finalScale) * 0.5
             : (cssH - bottomSafePx) * 0.5 - BATTLE_H * 0.5 * finalScale
         : (cssH - BATTLE_H * finalScale) * 0.5;
+
+      if (s.smoothedYSpread === null || s.smoothedOffsetY === null) {
+        s.smoothedYSpread = targetYSpread;
+        s.smoothedOffsetY = targetOffsetY;
+      } else {
+        s.smoothedYSpread += (targetYSpread - s.smoothedYSpread) * 0.16;
+        s.smoothedOffsetY += (targetOffsetY - s.smoothedOffsetY) * 0.16;
+      }
+
+      const ySpread = isNarrowPortrait ? s.smoothedYSpread : 1;
+      const mapY = (y: number) =>
+        isNarrowPortrait ? (y - BATTLE_H * 0.5) * ySpread + BATTLE_H * 0.5 : y;
+      const offsetX = (cssW - BATTLE_W * finalScale) * 0.5;
+      const offsetY = isNarrowPortrait ? s.smoothedOffsetY : targetOffsetY;
 
       ctx.save();
       ctx.translate(offsetX, offsetY);

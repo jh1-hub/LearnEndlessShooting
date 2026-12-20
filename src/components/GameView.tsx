@@ -292,7 +292,7 @@ export const GameView: React.FC = () => {
       const el = topOverlayRef.current;
       if (!el) return;
       const vh = window.innerHeight || 720;
-      const frac = Math.max(0.24, Math.min(0.62, el.getBoundingClientRect().height / vh));
+      const frac = Math.max(0.24, Math.min(0.68, el.getBoundingClientRect().height / vh));
       setCombatTopFraction(frac);
     };
     measure();
@@ -303,7 +303,7 @@ export const GameView: React.FC = () => {
       ro.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [gameState, question, quizResult, telemetry.bossActive]);
+  }, [gameState, question, quizResult]);
 
   const clearAdvanceTimer = useCallback(() => {
     if (advanceTimerRef.current !== null) {

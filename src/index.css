@@ -1,0 +1,115 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #050811;
+    color: #f1f5f9;
+    font-family: var(--font-sans);
+    overscroll-behavior: none;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Prevent scroll/zoom interference during touch drag inside the game viewport */
+.game-touch-surface {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Hide mouse cursor across viewport and interactive controls when idle */
+.hide-cursor,
+.hide-cursor * {
+  cursor: none !important;
+}
+
+@keyframes parts-card-open {
+  0% {
+    opacity: 0.35;
+    transform: perspective(1000px) rotateY(-90deg) scale(0.94);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1000px) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes parts-card-out-next {
+  0% {
+    opacity: 1;
+    transform: perspective(1000px) rotateY(0deg);
+  }
+  100% {
+    opacity: 0.55;
+    transform: perspective(1000px) rotateY(90deg);
+  }
+}
+
+@keyframes parts-card-in-next {
+  0% {
+    opacity: 0.55;
+    transform: perspective(1000px) rotateY(-90deg);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1000px) rotateY(0deg);
+  }
+}
+
+@keyframes parts-card-out-prev {
+  0% {
+    opacity: 1;
+    transform: perspective(1000px) rotateY(0deg);
+  }
+  100% {
+    opacity: 0.55;
+    transform: perspective(1000px) rotateY(-90deg);
+  }
+}
+
+@keyframes parts-card-in-prev {
+  0% {
+    opacity: 0.55;
+    transform: perspective(1000px) rotateY(90deg);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1000px) rotateY(0deg);
+  }
+}
+
+.parts-card-flip-stage {
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+
+.parts-card-flip-stage[data-flip-phase='open'] {
+  animation: parts-card-open 280ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.parts-card-flip-stage[data-flip-phase='out-next'] {
+  animation: parts-card-out-next 140ms ease-in forwards;
+}
+
+.parts-card-flip-stage[data-flip-phase='in-next'] {
+  animation: parts-card-in-next 180ms ease-out forwards;
+}
+
+.parts-card-flip-stage[data-flip-phase='out-prev'] {
+  animation: parts-card-out-prev 140ms ease-in forwards;
+}
+
+.parts-card-flip-stage[data-flip-phase='in-prev'] {
+  animation: parts-card-in-prev 180ms ease-out forwards;
+}
+

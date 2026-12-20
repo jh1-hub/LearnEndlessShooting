@@ -1,0 +1,8 @@
+{
+  "name": "Remix 2Dシューティング学習Remix ARROW-01 | 2157 Cyber Shmup \u0026 Godot 4 Project",
+  "description": "2157年のネオン都市を舞台にした横スクロール・ローグライトシューティング『ARROW-01』の強化だけを取り出した",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
